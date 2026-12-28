@@ -136,3 +136,41 @@ All automated checks below were executed after the application code and security
 | **Functionality & Testing** | **10%** | **49 server tests** (`29` unit + `20` integration against MongoDB `8.2.6`), **15 client tests** (Vitest + RTL), **1 live Playwright E2E smoke test**, `0` console/page/HTTP/overflow errors across 4 viewports | Remote GitHub Actions CI run requires `git push` and manual check in the Actions tab |
 | **GitHub & Documentation** | **10%** | `README.md` with 6 embedded real screenshots, `screenshots/README.md` (12 PNGs), `docs/openapi.yaml` (`38` paths / `55` ops), `ARCHITECTURE.md`, `API.md`, `DATA_MODEL.md`, `SECURITY.md`, `TESTING.md`, `DECISIONS.md`, `DEMO_GUIDE.md`, `INTERVIEW_PREPARATION.md`, `RELEASE_NOTES.md`, `FINAL_ASSESSMENT_REPORT.md` | Changes currently in local working tree pending commit/push to `https://github.com/SivaPanyam/CloudLedger.git` |
 | **Independent Understanding** | **5%** | Structured architecture walkthrough and 28 grounded Q&A items in `docs/INTERVIEW_PREPARATION.md` + 2–3 min script in `docs/DEMO_GUIDE.md` | Requires developer personal review and live walkthrough readiness (plus Code0 IDE session) |
+
+
+---
+
+## Final Release Verification Addendum (`v1.0.0-rc.1`)
+
+Executed after baseline commit `4c8caadac4d0fb5065e0455992ea72d6b440ecda`.
+
+### 1. Git Repository Hygiene
+- `git ls-files` confirmed **zero** tracked `.env`, `node_modules`, `bun.lock`, or secret files.
+- **Uncommitted `package.json` version pins** (matching `package-lock.json` installed versions) and **untracked `bun.lock`** (generated outside npm at `15:32:28`, `150,996` bytes) were left untouched per user-change preservation policy. `npm` remains the sole documented and CI-enforced package manager.
+
+### 2. Dependency Security (`GHSA-8cw4-87c7-c6xx`)
+- Upgraded `csv-parse` in `server/package.json` from `6.2.1` to patched **`7.0.3`** (without running `npm audit fix --force`).
+- `npm audit --omit=dev` now reports: **`found 0 vulnerabilities`**.
+- Verified CSV regression suite with `csv-parse@7.0.3`: `typecheck --workspace=server` exit `0`, `tests/unit/csv.test.ts` (`4/4`), `tests/integration/csv-import.test.ts` (`3/3`), `tests/integration/expenses-alerts.test.ts` (`3/3`), `build --workspace=server` exit `0`.
+- Remaining `8` findings from full `npm audit` are strictly in `devDependencies` (`vitest`, `tinypool`, `@vitest/mocker`, `mongodb-memory-server`, `jsdom`, `parse5`).
+
+### 3. Fresh Clone Verification (Isolated Temp Directory)
+- Cloned `https://github.com/SivaPanyam/CloudLedger.git` (`4c8caad`) into `%TEMP%\cloudledger-fresh-verify` using isolated DB `cloudledger_fresh_verify` (existing databases untouched; temp directory deleted afterward).
+- Verified sequentially: `npm ci` (`571` packages) → `npm run typecheck` → `npm run lint` → `npm run build` → `npm run seed` (`4` projects, `24` resources, `102` expenses, `6` budgets, `8` alerts) → `npm run test --workspace=server` (**`13` files, `49/49` passed**) → `npm run test --workspace=client` (**`4` files, `15/15` passed**).
+- Result: **`FRESH_CLONE_SUCCESS=TRUE`** (exit `0`).
+
+### 4. Expanded Playwright E2E Coverage (Live `NODE_ENV=production` on `:5000`)
+- Added `client/e2e/security-and-alerts.spec.ts` covering budget threshold alerts (`>=80%`/`90%` triggered by `₹9,500` expense against `₹10,000` budget, persisted across reload) and multi-tenant isolation (second user sees zero records in UI and receives `404` on direct `GET /api/v1/projects/:id`).
+- Executed full Playwright suite: **`2 passed (11.0s)`**, exit `0`:
+  - `e2e/security-and-alerts.spec.ts` (`5.9s`) — passed
+  - `e2e/smoke.spec.ts` (`3.4s`) — passed
+- Workflows not yet automated in Playwright E2E (covered by backend integration / RTL tests): CSV import UI commit flow, resource/project delete-protection 409 UI dialogs, settings password change & demo-reset dialog.
+
+### 5. GitHub Actions CI Status (Confirmed via GitHub API)
+- Run `52276241487` (`4c8caadac4d0fb5065e0455992ea72d6b440ecda`): **`completed / success`** — `https://github.com/SivaPanyam/CloudLedger/actions/runs/52276241487`
+- Run `52260636547` (`62e67f33b1990186ee5e94c06fc2223f2903e157`): **`completed / success`** — `https://github.com/SivaPanyam/CloudLedger/actions/runs/52260636547`
+
+### 6. Remaining Blockers
+- **Mandatory Code0 VS Code extension (`frigga.code0`)**: Still `[PENDING HUMAN CODE0 SESSION]` in `docs/AI_DEVELOPMENT_LOG.md`. No Code0 activity has been fabricated; AGY evidence remains separate in `docs/AGY_DEVELOPMENT_LOG.md`.
+- **Live cloud deployment**: Not deployed (no external host or Atlas credentials provided); local same-origin production mode is verified.
+- **Release status**: Tagged as annotated pre-release **`v1.0.0-rc.1`** (not final `v1.0.0`) while Code0 remains unresolved.
