@@ -28,6 +28,7 @@ export const createBudgetSchema = z.object({
   month: monthKeySchema,
   name: z.string().trim().min(1, 'Budget name is required').max(120),
   monthlyLimitMinor: safePositiveMinorSchema,
+  currency: z.literal('INR').optional(),
   thresholdPercentages: thresholdArraySchema.optional().default([80, 90, 100]),
 });
 
@@ -35,6 +36,7 @@ export const updateBudgetSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     monthlyLimitMinor: safePositiveMinorSchema.optional(),
+    currency: z.literal('INR').optional(),
     thresholdPercentages: thresholdArraySchema.optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {

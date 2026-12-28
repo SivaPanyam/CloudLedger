@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose, { type Types } from 'mongoose';
 import { supportsTransactions } from '../config/db.js';
+import { logger } from '../config/logger.js';
 import {
   EXPECTED_CSV_HEADERS,
   buildCsvTemplate,
@@ -27,6 +28,7 @@ const MAX_PREVIEW_ROWS = 50;
 const MAX_PREVIEW_ERRORS = 100;
 const IMPORT_CHUNK_SIZE = 250;
 const STAGING_TTL_MS = 30 * 60 * 1000;
+const COMMIT_LEASE_MS = 60 * 60 * 1000;
 const COMMITTED_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 const ALLOWED_PROVIDER_SET = new Set<string>(CLOUD_PROVIDERS);
@@ -90,7 +92,15 @@ export function computeExpenseDedupHash(input: {
   description: string;
   amountMinor: number;
 }): string {
-  const payload = `${input.ownerId}|${input.date}|${input.provider}|${input.projectId}|${input.category}|${input.description}|${input.amountMinor}`;
+  const payload = JSON.stringify([
+    input.ownerId,
+    input.date,
+    input.provider,
+    input.projectId,
+    input.category,
+    input.description,
+    input.amountMinor,
+  ]);
   return crypto.createHash('sha256').update(payload).digest('hex');
 }
 
@@ -387,6 +397,58 @@ async function insertExpensesChunked(
   }
 }
 
+async function assertProjectsActiveAtCommit(
+  ownerId: Types.ObjectId | string,
+  projectIds: string[],
+  session?: mongoose.ClientSession,
+): Promise<void> {
+  if (projectIds.length === 0) return;
+  const query = ProjectModel.countDocuments({
+    _id: { $in: projectIds },
+    ownerId,
+    status: 'active',
+  });
+  if (session) {
+    query.session(session);
+  }
+  const activeCount = await query;
+  if (activeCount !== projectIds.length) {
+    throw conflict(
+      'One or more target projects were archived or deleted since preview',
+      'PROJECT_ARCHIVED',
+    );
+  }
+}
+
+async function filterExistingDbDuplicatesAtCommit(
+  ownerId: Types.ObjectId | string,
+  rows: StagedImportRow[],
+  skipDuplicates: boolean,
+  session?: mongoose.ClientSession,
+): Promise<StagedImportRow[]> {
+  if (!skipDuplicates || rows.length === 0) {
+    return rows;
+  }
+  const candidateHashes = [...new Set(rows.map((r) => r.dedupHash))];
+  const existingQuery = ExpenseModel.find({
+    ownerId,
+    dedupHash: { $in: candidateHashes },
+  }).select('dedupHash');
+  if (session) {
+    existingQuery.session(session);
+  }
+  const existingExpenses = await existingQuery.lean();
+  const existingHashSet = new Set(
+    existingExpenses
+      .map((e) => e.dedupHash)
+      .filter((h): h is string => typeof h === 'string' && h.length > 0),
+  );
+  if (existingHashSet.size === 0) {
+    return rows;
+  }
+  return rows.filter((r) => !existingHashSet.has(r.dedupHash));
+}
+
 export async function commitExpenseCsvImport(
   ownerId: Types.ObjectId | string,
   input: CommitImportInput,
@@ -426,28 +488,16 @@ export async function commitExpenseCsvImport(
   }
 
   const allStaged = existingBatch.stagedRows as unknown as StagedImportRow[];
-  const rowsToInsert = input.skipDuplicates
+  const candidateRowsToInsert = input.skipDuplicates
     ? allStaged.filter((row) => !row.isDuplicate)
     : allStaged;
-  const skippedDuplicates = allStaged.length - rowsToInsert.length;
+  const candidateProjectIds = [
+    ...new Set(candidateRowsToInsert.map((r) => r.projectId)),
+  ];
 
-  const projectIds = [...new Set(rowsToInsert.map((r) => r.projectId))];
-  if (projectIds.length > 0) {
-    const activeCount = await ProjectModel.countDocuments({
-      _id: { $in: projectIds },
-      ownerId,
-      status: 'active',
-    });
-    if (activeCount !== projectIds.length) {
-      throw conflict(
-        'One or more target projects were archived or deleted since preview',
-        'PROJECT_ARCHIVED',
-      );
-    }
-  }
-
-  const docs = buildExpenseInsertDocs(ownerId, existingBatch._id, rowsToInsert);
   const now = new Date();
+  const commitLeaseExpiresAt = new Date(now.getTime() + COMMIT_LEASE_MS);
+  let committedRows: StagedImportRow[] = candidateRowsToInsert;
 
   if (supportsTransactions()) {
     const session = await mongoose.startSession();
@@ -464,6 +514,7 @@ export async function commitExpenseCsvImport(
             $set: {
               status: 'committing',
               commitStartedAt: now,
+              expiresAt: commitLeaseExpiresAt,
             },
           },
           { returnDocument: 'after', session },
@@ -476,6 +527,19 @@ export async function commitExpenseCsvImport(
           );
         }
 
+        await assertProjectsActiveAtCommit(ownerId, candidateProjectIds, session);
+        committedRows = await filterExistingDbDuplicatesAtCommit(
+          ownerId,
+          candidateRowsToInsert,
+          input.skipDuplicates,
+          session,
+        );
+        const docs = buildExpenseInsertDocs(
+          ownerId,
+          existingBatch._id,
+          committedRows,
+        );
+
         if (docs.length > 0) {
           await insertExpensesChunked(docs, session);
         }
@@ -483,6 +547,7 @@ export async function commitExpenseCsvImport(
         const committedAt = new Date();
         claimed.status = 'committed';
         claimed.insertedCount = docs.length;
+        claimed.stagedRows = [];
         claimed.committedAt = committedAt;
         claimed.expiresAt = new Date(committedAt.getTime() + COMMITTED_RETENTION_MS);
         await claimed.save({ session });
@@ -502,6 +567,7 @@ export async function commitExpenseCsvImport(
         $set: {
           status: 'committing',
           commitStartedAt: now,
+          expiresAt: commitLeaseExpiresAt,
         },
       },
       { returnDocument: 'after' },
@@ -515,6 +581,18 @@ export async function commitExpenseCsvImport(
     }
 
     try {
+      await assertProjectsActiveAtCommit(ownerId, candidateProjectIds);
+      committedRows = await filterExistingDbDuplicatesAtCommit(
+        ownerId,
+        candidateRowsToInsert,
+        input.skipDuplicates,
+      );
+      const docs = buildExpenseInsertDocs(
+        ownerId,
+        existingBatch._id,
+        committedRows,
+      );
+
       if (docs.length > 0) {
         await insertExpensesChunked(docs);
       }
@@ -526,6 +604,7 @@ export async function commitExpenseCsvImport(
           $set: {
             status: 'committed',
             insertedCount: docs.length,
+            stagedRows: [],
             committedAt,
             expiresAt: new Date(committedAt.getTime() + COMMITTED_RETENTION_MS),
           },
@@ -548,30 +627,48 @@ export async function commitExpenseCsvImport(
     }
   }
 
-  const affectedMonths = [...new Set(rowsToInsert.map((r) => r.billingMonth))].sort();
+  const insertedCount = committedRows.length;
+  const skippedDuplicates = allStaged.length - insertedCount;
+  const committedProjectIds = [...new Set(committedRows.map((r) => r.projectId))];
+  const affectedMonths = [...new Set(committedRows.map((r) => r.billingMonth))].sort();
+
   if (affectedMonths.length > 0) {
-    await recomputeAlertsForScope(ownerId, affectedMonths, projectIds);
+    try {
+      await recomputeAlertsForScope(ownerId, affectedMonths, committedProjectIds);
+    } catch (err) {
+      logger.warn(
+        { err, batchId: String(existingBatch._id), ownerId: String(ownerId) },
+        'Failed to recompute alerts after CSV import commit',
+      );
+    }
   }
 
-  await logActivity({
-    ownerId,
-    action: 'expense.csv_imported',
-    entityType: 'import_batch',
-    entityId: existingBatch._id,
-    description: `Imported ${docs.length} expense(s) from "${existingBatch.filename}"`,
-    metadata: {
-      batchId: String(existingBatch._id),
-      filename: existingBatch.filename,
-      insertedCount: docs.length,
-      skippedDuplicates,
-      affectedMonths,
-    },
-  });
+  try {
+    await logActivity({
+      ownerId,
+      action: 'expense.csv_imported',
+      entityType: 'import_batch',
+      entityId: existingBatch._id,
+      description: `Imported ${insertedCount} expense(s) from "${existingBatch.filename}"`,
+      metadata: {
+        batchId: String(existingBatch._id),
+        filename: existingBatch.filename,
+        insertedCount,
+        skippedDuplicates,
+        affectedMonths,
+      },
+    });
+  } catch (err) {
+    logger.warn(
+      { err, batchId: String(existingBatch._id), ownerId: String(ownerId) },
+      'Failed to log activity after CSV import commit',
+    );
+  }
 
   return {
     batchId: String(existingBatch._id),
     status: 'committed',
-    insertedCount: docs.length,
+    insertedCount,
     skippedDuplicates,
     affectedMonths,
   };

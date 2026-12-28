@@ -74,10 +74,16 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
   }, []);
 
   const alertsQuery = useQuery({
-    queryKey: queryKeys.alerts.list({ status: 'all', limit: 6, page: 1, topbar: true }),
+    queryKey: queryKeys.alerts.list({
+      read: false,
+      activeOnly: true,
+      limit: 6,
+      page: 1,
+      topbar: true,
+    }),
     queryFn: () =>
       apiGetWithMeta<AlertItem[], AlertsMeta>(
-        `/alerts${buildQueryString({ limit: 6, page: 1, read: false })}`,
+        `/alerts${buildQueryString({ limit: 6, page: 1, read: false, activeOnly: true })}`,
       ),
     staleTime: 30_000,
   });
@@ -151,7 +157,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           aria-label="Search target"
           value={searchTarget}
           onChange={(e) => setSearchTarget(e.target.value as 'resources' | 'expenses')}
-          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          className="hidden sm:block rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
         >
           <option value="resources">Resources</option>
           <option value="expenses">Expenses</option>

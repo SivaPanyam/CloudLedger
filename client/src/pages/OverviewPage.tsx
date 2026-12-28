@@ -119,10 +119,10 @@ export function OverviewPage() {
   });
 
   const unreadAlertsQuery = useQuery({
-    queryKey: queryKeys.alerts.list({ read: false, limit: 5, overview: true }),
+    queryKey: queryKeys.alerts.list({ read: false, activeOnly: true, limit: 5, overview: true }),
     queryFn: () =>
       apiGetWithMeta<AlertItem[], AlertsMeta>(
-        `/alerts${buildQueryString({ read: false, limit: 5, page: 1 })}`,
+        `/alerts${buildQueryString({ read: false, activeOnly: true, limit: 5, page: 1 })}`,
       ),
   });
 
@@ -295,17 +295,21 @@ export function OverviewPage() {
                   <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                 </div>
                 <div className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
-                  {summary.budgets.count > 0
+                  {summary.budgets.overallUtilizationPct !== null
                     ? `${summary.budgets.overallUtilizationPct.toFixed(1)}%`
-                    : 'No Budgets'}
+                    : summary.budgets.count > 0
+                      ? `${summary.budgets.count} Scoped`
+                      : 'No Budgets'}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {summary.budgets.count > 0 ? (
+                  {summary.budgets.overallUtilizationPct !== null ? (
                     <>
                       <CurrencyDisplay minor={summary.budgets.totalActualSpendMinor} /> of{' '}
                       <CurrencyDisplay minor={summary.budgets.totalLimitMinor} /> across{' '}
                       {summary.budgets.count} budget(s)
                     </>
+                  ) : summary.budgets.count > 0 ? (
+                    `Across ${summary.budgets.count} scoped budget(s); no exact-scope budget`
                   ) : (
                     'Create a budget to track threshold alerts'
                   )}

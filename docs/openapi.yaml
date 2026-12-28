@@ -1,0 +1,2717 @@
+openapi: 3.1.0
+info:
+  title: CloudLedger FinOps & Cost-Ledger API
+  version: 1.0.0-rc.1
+  summary: Multi-cloud FinOps governance and INR cost-ledger REST API (/api/v1)
+  description: |
+    REST API for CloudLedger, an auditable multi-cloud FinOps platform using minor-unit INR
+    integer arithmetic (paise) and Asia/Kolkata (IST, UTC+05:30) reporting boundaries.
+
+    ## Authentication & CSRF
+    - Authenticated endpoints require the `cl_auth` `HttpOnly` cookie containing an HS256 JWT.
+    - Mutating endpoints (`POST`, `PATCH`, `DELETE`) require double-submit CSRF validation:
+      the `cl_csrf` cookie paired with an identical `X-CSRF-Token` request header.
+    - `POST /api/v1/auth/register` and `POST /api/v1/auth/login` enforce `Origin`/`Referer`
+      validation against `ALLOWED_ORIGINS` (`verifyAuthOrigin`).
+
+    ## Response Envelopes
+    - Success: `{ "success": true, "data": ..., "meta"?: ... }`
+    - Error: `{ "success": false, "error": { "code": "...", "message": "...", "details"?: ... }, "requestId"?: "..." }`
+servers:
+  - url: http://localhost:5000/api/v1
+    description: Local Express API server
+  - url: http://localhost:5173/api/v1
+    description: Local Vite dev proxy (same-origin)
+
+tags:
+  - name: Health
+    description: Liveness and MongoDB readiness probes
+  - name: Auth
+    description: Registration, cookie authentication, CSRF issuance, profile, and password rotation
+  - name: Projects
+    description: Project cost-center management and archive lifecycle
+  - name: Resources
+    description: Multi-cloud resource inventory (estimated monthly capacity cost)
+  - name: Expenses
+    description: Actual expenditure ledger, summary aggregations, CSV import/export
+  - name: Budgets
+    description: Monthly INR budgets and threshold evaluations
+  - name: Alerts
+    description: Stateful budget threshold alert lifecycle
+  - name: Activity
+    description: Immutable workspace audit trail
+  - name: Dashboard
+    description: Overview KPIs, multi-month trends, and provider matrix
+  - name: Analytics
+    description: Spending breakdown, IST run-rate forecasting, and per-project analytics
+  - name: Optimization
+    description: Deterministic cost-savings and governance recommendations
+  - name: Settings
+    description: Workspace maintenance and demo dataset reset
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      operationId: getHealth
+      responses:
+        '200':
+          description: Server process is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthSuccessResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe
+      description: Checks MongoDB connectivity and reports whether multi-document transactions are supported.
+      operationId: getReady
+      responses:
+        '200':
+          description: Database connected and ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadySuccessResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/csrf:
+    get:
+      tags: [Auth]
+      summary: Issue CSRF cookie and token
+      operationId: getCsrfToken
+      responses:
+        '200':
+          description: Issues `cl_csrf` cookie and returns the token string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required: [csrfToken]
+                    properties:
+                      csrfToken:
+                        type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new workspace user
+      description: Enforces Origin/Referer check, hashes password with bcryptjs (12 rounds, max 72 UTF-8 bytes), and sets `cl_auth` and `cl_csrf` cookies.
+      operationId: registerUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: User registered and session cookies issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate an existing user
+      description: Verifies credentials with constant-time dummy fallback on unknown email and sets `cl_auth` and `cl_csrf` cookies.
+      operationId: loginUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Log out current session
+      description: Clears `cl_auth` and `cl_csrf` cookies. Requires double-submit CSRF token.
+      operationId: logoutUser
+      security:
+        - csrfHeader: []
+      responses:
+        '200':
+          description: Session cookies cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required: [loggedOut]
+                    properties:
+                      loggedOut:
+                        type: boolean
+                        const: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user profile
+      operationId: getCurrentUser
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Auth]
+      summary: Update current user profile
+      operationId: updateCurrentUser
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Updated user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Change password and rotate active sessions
+      description: Verifies `currentPassword`, updates password hash, increments `tokenVersion` to revoke prior JWTs, and rotates `cl_auth` and `cl_csrf` cookies.
+      operationId: changePasswordPost
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: Password updated and new session cookies issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/password:
+    patch:
+      tags: [Auth]
+      summary: Change password (PATCH parity alias)
+      description: Identical middleware chain and handler to `POST /api/v1/auth/change-password`.
+      operationId: changePasswordPatch
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: Password updated and new session cookies issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects:
+    get:
+      tags: [Projects]
+      summary: List workspace projects
+      operationId: listProjects
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, archived, all]
+            default: active
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [name, -name, createdAt, -createdAt]
+            default: -createdAt
+      responses:
+        '200':
+          description: Paginated project list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Projects]
+      summary: Create a project cost center
+      operationId: createProject
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProjectRequest'
+      responses:
+        '201':
+          description: Created project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    get:
+      tags: [Projects]
+      summary: Get project by ID
+      operationId: getProjectById
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Owned project document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Projects]
+      summary: Update project name or description
+      operationId: updateProject
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProjectRequest'
+      responses:
+        '200':
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Projects]
+      summary: Delete an unreferenced project
+      description: Blocked with `409 PROJECT_IN_USE` if any resource, expense, or budget references the project.
+      operationId: deleteProject
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Project deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedIdEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    post:
+      tags: [Projects]
+      summary: Archive a project (POST)
+      operationId: archiveProjectPost
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Archived project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Projects]
+      summary: Archive a project (PATCH)
+      operationId: archiveProjectPatch
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Archived project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    post:
+      tags: [Projects]
+      summary: Restore an archived project (POST)
+      operationId: restoreProjectPost
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Restored active project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Projects]
+      summary: Restore an archived project (PATCH)
+      operationId: restoreProjectPatch
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Restored active project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /resources:
+    get:
+      tags: [Resources]
+      summary: List cloud resources
+      operationId: listResources
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: provider
+          in: query
+          schema:
+            $ref: '#/components/schemas/CloudProvider'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [running, stopped, idle, terminated, all]
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 120
+        - name: sortBy
+          in: query
+          schema:
+            type: string
+            enum: [name, estimatedMonthlyCostMinor, createdAt, status]
+            default: createdAt
+        - name: sortOrder
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        '200':
+          description: Paginated cloud resources
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Resources]
+      summary: Register a cloud resource
+      operationId: createResource
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateResourceRequest'
+      responses:
+        '201':
+          description: Created cloud resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /resources/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    get:
+      tags: [Resources]
+      summary: Get cloud resource by ID
+      operationId: getResourceById
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Owned cloud resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Resources]
+      summary: Update cloud resource
+      description: Blocks changing `projectId` (`409 RESOURCE_REFERENCED_BY_EXPENSES`) while expenses reference the resource.
+      operationId: updateResource
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateResourceRequest'
+      responses:
+        '200':
+          description: Updated cloud resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Resources]
+      summary: Delete an unreferenced cloud resource
+      description: Blocked with `409 RESOURCE_REFERENCED_BY_EXPENSES` if any expense references `resourceId`.
+      operationId: deleteResource
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Deleted cloud resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedIdEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /expenses/import/template:
+    get:
+      tags: [Expenses]
+      summary: Download CSV import template
+      operationId: downloadExpenseImportTemplate
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Sample CSV template with formula-safe headers and example rows
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: attachment; filename="cloudledger-expenses-template.csv"
+            X-Content-Type-Options:
+              schema:
+                type: string
+                example: nosniff
+          content:
+            text/csv:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /expenses/import/preview:
+    post:
+      tags: [Expenses]
+      summary: Upload CSV file for validation and staging preview
+      description: Accepts multipart/form-data field `file` (<= 2 MiB, <= 5000 rows). Computes SHA-256 `dedupHash` per row and stages an `ImportBatch` with 30-minute TTL.
+      operationId: previewExpenseCsvImport
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Staged import preview summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportPreviewEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /expenses/import/commit:
+    post:
+      tags: [Expenses]
+      summary: Commit a staged CSV import batch
+      description: Inserts staged expenses using MongoDB transactions when supported or atomic claim + compensating rollback on standalone MongoDB, then recomputes affected budget alerts.
+      operationId: commitExpenseCsvImport
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommitImportRequest'
+      responses:
+        '200':
+          description: Batch committed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportCommitEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /expenses/summary:
+    get:
+      tags: [Expenses]
+      summary: Get monthly actual expense summary breakdown
+      operationId: getExpenseSummary
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: provider
+          in: query
+          schema:
+            $ref: '#/components/schemas/CloudProvider'
+      responses:
+        '200':
+          description: Aggregated monthly actual expense summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseSummaryEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /expenses/export:
+    get:
+      tags: [Expenses]
+      summary: Export matching expenses as formula-safe CSV
+      operationId: exportExpensesCsv
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ExpenseMonthFilter'
+        - $ref: '#/components/parameters/ExpenseProjectIdFilter'
+        - $ref: '#/components/parameters/ExpenseResourceIdFilter'
+        - $ref: '#/components/parameters/ExpenseProviderFilter'
+        - $ref: '#/components/parameters/ExpenseCategoryFilter'
+        - $ref: '#/components/parameters/ExpenseSourceFilter'
+        - $ref: '#/components/parameters/ExpenseSearchFilter'
+      responses:
+        '200':
+          description: RFC-4180 CSV file with spreadsheet formula injection neutralization
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: attachment; filename="cloudledger-expenses.csv"
+            X-Content-Type-Options:
+              schema:
+                type: string
+                example: nosniff
+            X-Export-Row-Count:
+              schema:
+                type: string
+            X-Export-Truncated:
+              schema:
+                type: string
+                enum: ['true', 'false']
+          content:
+            text/csv:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /expenses:
+    get:
+      tags: [Expenses]
+      summary: List actual expenses
+      operationId: listExpenses
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - $ref: '#/components/parameters/ExpenseMonthFilter'
+        - $ref: '#/components/parameters/ExpenseProjectIdFilter'
+        - $ref: '#/components/parameters/ExpenseResourceIdFilter'
+        - $ref: '#/components/parameters/ExpenseProviderFilter'
+        - $ref: '#/components/parameters/ExpenseCategoryFilter'
+        - $ref: '#/components/parameters/ExpenseSourceFilter'
+        - $ref: '#/components/parameters/ExpenseSearchFilter'
+        - name: sortBy
+          in: query
+          schema:
+            type: string
+            enum: [incurredAt, amountMinor, createdAt]
+            default: incurredAt
+        - name: sortOrder
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        '200':
+          description: Paginated expenses list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Expenses]
+      summary: Record a manual actual expense
+      description: Validates active project (and optional matching resource), derives IST `billingMonth`, persists expense, and recomputes affected budget alerts.
+      operationId: createExpense
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateExpenseRequest'
+      responses:
+        '201':
+          description: Created expense
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /expenses/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    get:
+      tags: [Expenses]
+      summary: Get expense by ID
+      operationId: getExpenseById
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Owned expense document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Expenses]
+      summary: Update expense and recompute alerts for old and new scopes
+      operationId: updateExpense
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateExpenseRequest'
+      responses:
+        '200':
+          description: Updated expense
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Expenses]
+      summary: Delete expense and recompute affected budget alerts
+      operationId: deleteExpense
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Deleted expense
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedIdEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /budgets:
+    get:
+      tags: [Budgets]
+      summary: List budgets enriched with actual spend, thresholds, and forecast
+      operationId: listBudgets
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: provider
+          in: query
+          schema:
+            $ref: '#/components/schemas/CloudProvider'
+        - name: active
+          in: query
+          schema:
+            type: string
+            enum: ['true', 'false']
+      responses:
+        '200':
+          description: Paginated enriched budgets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Budgets]
+      summary: Create a monthly budget and evaluate initial alerts
+      operationId: createBudget
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBudgetRequest'
+      responses:
+        '201':
+          description: Created enriched budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /budgets/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    get:
+      tags: [Budgets]
+      summary: Get enriched budget by ID
+      operationId: getBudgetById
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Enriched budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Budgets]
+      summary: Update active budget limit, name, or thresholds
+      operationId: updateBudget
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateBudgetRequest'
+      responses:
+        '200':
+          description: Updated enriched budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Budgets]
+      summary: Delete a budget without linked alerts
+      description: Blocked with `409 BUDGET_HAS_ALERTS` if alerts reference the budget.
+      operationId: deleteBudget
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Deleted budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedIdEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /budgets/{id}/deactivate:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    post:
+      tags: [Budgets]
+      summary: Deactivate/archive a budget and resolve open alerts (POST)
+      operationId: deactivateBudgetPost
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Deactivated budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Budgets]
+      summary: Deactivate/archive a budget and resolve open alerts (PATCH)
+      operationId: deactivateBudgetPatch
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Deactivated budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /budgets/{id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    post:
+      tags: [Budgets]
+      summary: Archive a budget (POST alias for /deactivate)
+      operationId: archiveBudgetPost
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Archived budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Budgets]
+      summary: Archive a budget (PATCH alias for /deactivate)
+      operationId: archiveBudgetPatch
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Archived budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /alerts:
+    get:
+      tags: [Alerts]
+      summary: List budget alerts with unread count
+      operationId: listAlerts
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, acknowledged, resolved, all]
+        - name: activeOnly
+          in: query
+          schema:
+            type: string
+            enum: ['true', 'false']
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/AlertSeverity'
+        - name: read
+          in: query
+          schema:
+            type: string
+            enum: ['true', 'false']
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '200':
+          description: Paginated alerts list with `meta.unreadCount`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /alerts/{id}/read:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    patch:
+      tags: [Alerts]
+      summary: Mark an alert as read
+      operationId: markAlertRead
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Updated alert
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /alerts/{id}/acknowledge:
+    parameters:
+      - $ref: '#/components/parameters/ObjectIdPath'
+    patch:
+      tags: [Alerts]
+      summary: Acknowledge an open alert
+      description: "Transitions an `open` alert to `acknowledged` (and marks `read: true`). Rejects `resolved` alerts with `409 ALERT_ALREADY_RESOLVED`."
+      operationId: acknowledgeAlert
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Acknowledged alert
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /activity:
+    get:
+      tags: [Activity]
+      summary: List immutable workspace activity log entries
+      operationId: listActivity
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - name: entityType
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: Paginated activity log
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /dashboard/summary:
+    get:
+      tags: [Dashboard]
+      summary: Get FinOps overview dashboard summary
+      description: Returns separated Actual Expenditure (`Expense`) and Estimated Monthly Resource Cost (`CloudResource`) KPIs, scoped budget risk summary, alerts, optimization preview, and daily spend trend.
+      operationId: getDashboardSummary
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: provider
+          in: query
+          schema:
+            $ref: '#/components/schemas/CloudProvider'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '200':
+          description: Dashboard summary payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummaryEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /dashboard/trends:
+    get:
+      tags: [Dashboard]
+      summary: Get multi-month actual spend vs budget trend
+      operationId: getDashboardTrends
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: months
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 24
+            default: 6
+        - name: provider
+          in: query
+          schema:
+            $ref: '#/components/schemas/CloudProvider'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '200':
+          description: Multi-month trend series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardTrendsEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /dashboard/provider-breakdown:
+    get:
+      tags: [Dashboard]
+      summary: Get per-provider actual spend alongside estimated resource cost
+      operationId: getDashboardProviderBreakdown
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '200':
+          description: Provider ledger matrix
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardProviderBreakdownEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /analytics/spending:
+    get:
+      tags: [Analytics]
+      summary: Get daily/monthly spending series, shares, and MoM delta
+      operationId: getAnalyticsSpending
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: months
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 24
+            default: 6
+        - name: provider
+          in: query
+          schema:
+            $ref: '#/components/schemas/CloudProvider'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '200':
+          description: Spending analytics payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsSpendingEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /analytics/forecast:
+    get:
+      tags: [Analytics]
+      summary: Get deterministic IST month-end run-rate forecast
+      operationId: getAnalyticsForecast
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: provider
+          in: query
+          schema:
+            $ref: '#/components/schemas/CloudProvider'
+        - name: projectId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '200':
+          description: Run-rate forecast payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsForecastEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /analytics/projects:
+    get:
+      tags: [Analytics]
+      summary: Get per-project actual spend, estimated resource cost, and budget utilization
+      operationId: getAnalyticsProjects
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+      responses:
+        '200':
+          description: Project cost analytics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsProjectsEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /optimization/recommendations:
+    get:
+      tags: [Optimization]
+      summary: Get deterministic cost-savings and governance recommendations
+      operationId: getOptimizationRecommendations
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: month
+          in: query
+          schema:
+            $ref: '#/components/schemas/MonthKey'
+        - name: lowUtilizationThreshold
+          in: query
+          schema:
+            type: number
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Optimization recommendations payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OptimizationEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /settings/demo-reset:
+    post:
+      tags: [Settings]
+      summary: Reset and re-seed demo workspace data
+      description: Replaces workspace records for the authenticated user with deterministic demo data. In `NODE_ENV=production`, restricted to `DEMO_USER_EMAIL` unless `ALLOW_PROD_SEED=true`.
+      operationId: resetDemoWorkspace
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: string
+                  const: RESET_DEMO_DATA
+      responses:
+        '200':
+          description: Demo workspace re-seeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemoResetEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: cl_auth
+      description: HttpOnly SameSite=Lax JWT cookie signed with HS256
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Double-submit CSRF token matching the `cl_csrf` cookie
+
+  parameters:
+    ObjectIdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    PageQuery:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    LimitQuery:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    ExpenseMonthFilter:
+      name: month
+      in: query
+      schema:
+        $ref: '#/components/schemas/MonthKey'
+    ExpenseProjectIdFilter:
+      name: projectId
+      in: query
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    ExpenseResourceIdFilter:
+      name: resourceId
+      in: query
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    ExpenseProviderFilter:
+      name: provider
+      in: query
+      schema:
+        $ref: '#/components/schemas/CloudProvider'
+    ExpenseCategoryFilter:
+      name: category
+      in: query
+      schema:
+        type: string
+        maxLength: 64
+    ExpenseSourceFilter:
+      name: source
+      in: query
+      schema:
+        $ref: '#/components/schemas/ExpenseSource'
+    ExpenseSearchFilter:
+      name: search
+      in: query
+      schema:
+        type: string
+        maxLength: 120
+
+  responses:
+    BadRequest:
+      description: Validation error, invalid ID, malformed JSON, prohibited key, or invalid CSV header
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing/invalid JWT cookie, revoked session, or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Missing/invalid CSRF token, disallowed Origin/Referer, or production demo-reset restriction
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found or not owned by authenticated user
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Uniqueness collision, archived target, referential delete block, or batch commit conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Gone:
+      description: Staged CSV import batch expired (30-minute TTL exceeded)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Uploaded CSV file exceeds 2 MiB limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate limit window exceeded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Unhandled internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: MongoDB connection is not ready
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ObjectId:
+      type: string
+      pattern: '^[a-fA-F0-9]{24}$'
+      example: '67f1234567890abcdef12345'
+    MonthKey:
+      type: string
+      pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+      example: '2026-04'
+    CloudProvider:
+      type: string
+      enum: [aws, azure, gcp, other]
+    ProjectStatus:
+      type: string
+      enum: [active, archived]
+    ResourceStatus:
+      type: string
+      enum: [running, stopped, idle, terminated]
+    ExpenseSource:
+      type: string
+      enum: [manual, csv, demo]
+    AlertThreshold:
+      type: integer
+      enum: [80, 90, 100]
+    AlertSeverity:
+      type: string
+      enum: [warning, high, critical]
+    AlertStatus:
+      type: string
+      enum: [open, acknowledged, resolved]
+    SafePositiveMinor:
+      type: integer
+      minimum: 1
+      maximum: 100000000000
+      description: Positive amount in INR paise (1 INR = 100 paise)
+    SafeNonNegativeMinor:
+      type: integer
+      minimum: 0
+      maximum: 100000000000
+      description: Non-negative amount in INR paise (1 INR = 100 paise)
+
+    PaginationMeta:
+      type: object
+      required: [page, limit, total, totalPages, hasNextPage, hasPrevPage]
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+        hasNextPage: { type: boolean }
+        hasPrevPage: { type: boolean }
+
+    ErrorResponse:
+      type: object
+      required: [success, error]
+      properties:
+        success:
+          type: boolean
+          const: false
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: {}
+        requestId:
+          type: string
+
+    DeletedIdEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [deletedId]
+          properties:
+            deletedId: { $ref: '#/components/schemas/ObjectId' }
+
+    HealthSuccessResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [status, uptimeSeconds, timestamp]
+          properties:
+            status: { type: string, const: ok }
+            uptimeSeconds: { type: integer }
+            timestamp: { type: string, format: date-time }
+
+    ReadySuccessResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [status, db, transactionsSupported]
+          properties:
+            status: { type: string, const: ready }
+            db: { type: string, const: connected }
+            transactionsSupported: { type: boolean }
+
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 255 }
+        password:
+          type: string
+          minLength: 8
+          description: Must be <= 72 UTF-8 bytes (bcryptjs limit)
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 255 }
+        password: { type: string, minLength: 1 }
+
+    UpdateProfileRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        timezone: { type: string, minLength: 1, maxLength: 64 }
+
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string, minLength: 1 }
+        newPassword:
+          type: string
+          minLength: 8
+          description: Must be <= 72 UTF-8 bytes (bcryptjs limit)
+
+    User:
+      type: object
+      required: [id, name, email, role, currency, timezone, lastLoginAt, createdAt, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, const: user }
+        currency: { type: string, const: INR }
+        timezone: { type: string, example: Asia/Kolkata }
+        lastLoginAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    UserEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [user]
+          properties:
+            user: { $ref: '#/components/schemas/User' }
+
+    CreateProjectRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 500, default: '' }
+
+    UpdateProjectRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+
+    Project:
+      type: object
+      required: [_id, ownerId, name, normalizedName, description, status, currency, archivedAt, createdAt, updatedAt]
+      properties:
+        _id: { $ref: '#/components/schemas/ObjectId' }
+        ownerId: { $ref: '#/components/schemas/ObjectId' }
+        name: { type: string }
+        normalizedName: { type: string }
+        description: { type: string }
+        status: { $ref: '#/components/schemas/ProjectStatus' }
+        currency: { type: string, const: INR }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ProjectEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/Project' }
+
+    ProjectListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Project' }
+        meta: { $ref: '#/components/schemas/PaginationMeta' }
+
+    CreateResourceRequest:
+      type: object
+      required: [projectId, name, resourceType, provider, region, estimatedMonthlyCostMinor]
+      properties:
+        projectId: { $ref: '#/components/schemas/ObjectId' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        resourceType: { type: string, minLength: 1, maxLength: 64 }
+        provider: { $ref: '#/components/schemas/CloudProvider' }
+        region: { type: string, minLength: 1, maxLength: 64 }
+        externalResourceId: { type: [string, 'null'], maxLength: 128 }
+        status: { $ref: '#/components/schemas/ResourceStatus', default: running }
+        estimatedMonthlyCostMinor: { $ref: '#/components/schemas/SafeNonNegativeMinor' }
+        currency: { type: string, const: INR }
+        utilizationPercentage: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        utilizationMeasuredAt: { type: [string, 'null'], format: date-time }
+        tags:
+          type: array
+          maxItems: 10
+          items: { type: string, minLength: 1, maxLength: 32 }
+        notes: { type: string, maxLength: 1000 }
+
+    UpdateResourceRequest:
+      type: object
+      minProperties: 1
+      properties:
+        projectId: { $ref: '#/components/schemas/ObjectId' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        resourceType: { type: string, minLength: 1, maxLength: 64 }
+        provider: { $ref: '#/components/schemas/CloudProvider' }
+        region: { type: string, minLength: 1, maxLength: 64 }
+        externalResourceId: { type: [string, 'null'], maxLength: 128 }
+        status: { $ref: '#/components/schemas/ResourceStatus' }
+        estimatedMonthlyCostMinor: { $ref: '#/components/schemas/SafeNonNegativeMinor' }
+        currency: { type: string, const: INR }
+        utilizationPercentage: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        utilizationMeasuredAt: { type: [string, 'null'], format: date-time }
+        tags:
+          type: array
+          maxItems: 10
+          items: { type: string, minLength: 1, maxLength: 32 }
+        notes: { type: string, maxLength: 1000 }
+
+    CloudResource:
+      type: object
+      required: [_id, ownerId, projectId, name, resourceType, provider, region, status, estimatedMonthlyCostMinor, currency, tags, notes, createdAt, updatedAt]
+      properties:
+        _id: { $ref: '#/components/schemas/ObjectId' }
+        ownerId: { $ref: '#/components/schemas/ObjectId' }
+        projectId: { $ref: '#/components/schemas/ObjectId' }
+        name: { type: string }
+        resourceType: { type: string }
+        provider: { $ref: '#/components/schemas/CloudProvider' }
+        region: { type: string }
+        externalResourceId: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/ResourceStatus' }
+        estimatedMonthlyCostMinor: { $ref: '#/components/schemas/SafeNonNegativeMinor' }
+        currency: { type: string, const: INR }
+        utilizationPercentage: { type: [number, 'null'] }
+        utilizationMeasuredAt: { type: [string, 'null'], format: date-time }
+        tags: { type: array, items: { type: string } }
+        notes: { type: string }
+        terminatedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ResourceEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/CloudResource' }
+
+    ResourceListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/CloudResource' }
+        meta: { $ref: '#/components/schemas/PaginationMeta' }
+
+    CreateExpenseRequest:
+      type: object
+      required: [projectId, provider, category, description, amountMinor, incurredAt]
+      properties:
+        projectId: { $ref: '#/components/schemas/ObjectId' }
+        resourceId: { type: [string, 'null'], pattern: '^[a-fA-F0-9]{24}$' }
+        provider: { $ref: '#/components/schemas/CloudProvider' }
+        category: { type: string, minLength: 1, maxLength: 64 }
+        description: { type: string, minLength: 1, maxLength: 500 }
+        amountMinor: { $ref: '#/components/schemas/SafePositiveMinor' }
+        currency: { type: string, const: INR }
+        incurredAt:
+          type: string
+          description: YYYY-MM-DD (interpreted as IST 00:00:00+05:30) or ISO-8601 datetime with offset/Z
+
+    UpdateExpenseRequest:
+      type: object
+      minProperties: 1
+      properties:
+        projectId: { $ref: '#/components/schemas/ObjectId' }
+        resourceId: { type: [string, 'null'], pattern: '^[a-fA-F0-9]{24}$' }
+        provider: { $ref: '#/components/schemas/CloudProvider' }
+        category: { type: string, minLength: 1, maxLength: 64 }
+        description: { type: string, minLength: 1, maxLength: 500 }
+        amountMinor: { $ref: '#/components/schemas/SafePositiveMinor' }
+        currency: { type: string, const: INR }
+        incurredAt: { type: string }
+
+    Expense:
+      type: object
+      required: [_id, ownerId, projectId, provider, category, description, amountMinor, currency, incurredAt, billingMonth, source, createdAt, updatedAt]
+      properties:
+        _id: { $ref: '#/components/schemas/ObjectId' }
+        ownerId: { $ref: '#/components/schemas/ObjectId' }
+        projectId: { $ref: '#/components/schemas/ObjectId' }
+        resourceId: { type: [string, 'null'] }
+        provider: { $ref: '#/components/schemas/CloudProvider' }
+        category: { type: string }
+        description: { type: string }
+        amountMinor: { $ref: '#/components/schemas/SafePositiveMinor' }
+        currency: { type: string, const: INR }
+        incurredAt: { type: string, format: date-time }
+        billingMonth: { $ref: '#/components/schemas/MonthKey' }
+        source: { $ref: '#/components/schemas/ExpenseSource' }
+        importBatchId: { type: [string, 'null'] }
+        dedupHash: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ExpenseEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/Expense' }
+
+    ExpenseListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Expense' }
+        meta: { $ref: '#/components/schemas/PaginationMeta' }
+
+    ExpenseSummaryEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [month, currency, totalMinor, count, byProvider, byCategory, byProject]
+          properties:
+            month: { $ref: '#/components/schemas/MonthKey' }
+            currency: { type: string, const: INR }
+            totalMinor: { type: integer }
+            count: { type: integer }
+            byProvider: { type: array, items: { type: object } }
+            byCategory: { type: array, items: { type: object } }
+            byProject: { type: array, items: { type: object } }
+
+    CommitImportRequest:
+      type: object
+      required: [batchId]
+      properties:
+        batchId: { $ref: '#/components/schemas/ObjectId' }
+        skipDuplicates: { type: boolean, default: true }
+
+    ImportPreviewEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [batchId, filename, totalRows, validRows, duplicateRows, errorRows, previewRows, errors, expiresAt]
+          properties:
+            batchId: { $ref: '#/components/schemas/ObjectId' }
+            filename: { type: string }
+            totalRows: { type: integer }
+            validRows: { type: integer }
+            duplicateRows: { type: integer }
+            errorRows: { type: integer }
+            previewRows: { type: array, items: { type: object } }
+            errors: { type: array, items: { type: object } }
+            expiresAt: { type: string, format: date-time }
+
+    ImportCommitEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [batchId, status, insertedCount, skippedDuplicates, affectedMonths]
+          properties:
+            batchId: { $ref: '#/components/schemas/ObjectId' }
+            status: { type: string, const: committed }
+            insertedCount: { type: integer }
+            skippedDuplicates: { type: integer }
+            affectedMonths:
+              type: array
+              items: { $ref: '#/components/schemas/MonthKey' }
+
+    CreateBudgetRequest:
+      type: object
+      required: [month, name, monthlyLimitMinor]
+      properties:
+        projectId: { type: [string, 'null'], pattern: '^[a-fA-F0-9]{24}$' }
+        provider:
+          type: [string, 'null']
+          enum: [aws, azure, gcp, other, null]
+        month: { $ref: '#/components/schemas/MonthKey' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        monthlyLimitMinor: { $ref: '#/components/schemas/SafePositiveMinor' }
+        currency: { type: string, const: INR }
+        thresholdPercentages:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items: { $ref: '#/components/schemas/AlertThreshold' }
+          default: [80, 90, 100]
+
+    UpdateBudgetRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        monthlyLimitMinor: { $ref: '#/components/schemas/SafePositiveMinor' }
+        currency: { type: string, const: INR }
+        thresholdPercentages:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items: { $ref: '#/components/schemas/AlertThreshold' }
+
+    MonthEndForecast:
+      type: object
+      required: [mtdActualMinor, projectedMonthEndMinor, elapsedDays, daysInMonth, elapsedFraction, dailyAverageMinor, remainingBudgetMinor, forecastOverspendMinor, basis, assumptions]
+      properties:
+        mtdActualMinor: { type: integer }
+        projectedMonthEndMinor: { type: [integer, 'null'] }
+        elapsedDays: { type: integer }
+        daysInMonth: { type: integer }
+        elapsedFraction: { type: number }
+        dailyAverageMinor: { type: [integer, 'null'] }
+        remainingBudgetMinor: { type: [integer, 'null'] }
+        forecastOverspendMinor: { type: [integer, 'null'] }
+        basis: { type: string, enum: [run_rate, closed_month, future_month, invalid] }
+        assumptions: { type: string }
+
+    EnrichedBudget:
+      type: object
+      required: [id, ownerId, projectId, projectName, provider, month, name, monthlyLimitMinor, currency, thresholdPercentages, active, archivedAt, createdAt, updatedAt, actualSpendMinor, utilizationPct, crossedThresholds, uncrossedThresholds, remainingMinor, isExceeded, highestSeverity, forecast]
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        ownerId: { $ref: '#/components/schemas/ObjectId' }
+        projectId: { type: [string, 'null'] }
+        projectName: { type: [string, 'null'] }
+        provider: { type: [string, 'null'] }
+        month: { $ref: '#/components/schemas/MonthKey' }
+        name: { type: string }
+        monthlyLimitMinor: { $ref: '#/components/schemas/SafePositiveMinor' }
+        currency: { type: string, const: INR }
+        thresholdPercentages: { type: array, items: { type: integer } }
+        active: { type: boolean }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        actualSpendMinor: { type: integer }
+        utilizationPct: { type: number }
+        crossedThresholds: { type: array, items: { type: integer } }
+        uncrossedThresholds: { type: array, items: { type: integer } }
+        remainingMinor: { type: integer }
+        isExceeded: { type: boolean }
+        highestSeverity: { type: string, enum: [none, warning, high, critical] }
+        forecast: { $ref: '#/components/schemas/MonthEndForecast' }
+
+    BudgetEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/EnrichedBudget' }
+
+    BudgetListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/EnrichedBudget' }
+        meta: { $ref: '#/components/schemas/PaginationMeta' }
+
+    AlertItem:
+      type: object
+      required: [_id, ownerId, budgetId, month, threshold, severity, title, message, status, read, currency, monthlyLimitMinor, actualSpendAtTriggerMinor, actualSpendLatestMinor, triggeredAt, reopenedCount]
+      properties:
+        _id: { $ref: '#/components/schemas/ObjectId' }
+        ownerId: { $ref: '#/components/schemas/ObjectId' }
+        budgetId: { $ref: '#/components/schemas/ObjectId' }
+        projectId: { type: [string, 'null'] }
+        provider: { type: [string, 'null'] }
+        month: { $ref: '#/components/schemas/MonthKey' }
+        threshold: { $ref: '#/components/schemas/AlertThreshold' }
+        severity: { $ref: '#/components/schemas/AlertSeverity' }
+        title: { type: string }
+        message: { type: string }
+        status: { $ref: '#/components/schemas/AlertStatus' }
+        read: { type: boolean }
+        currency: { type: string, const: INR }
+        monthlyLimitMinor: { type: integer }
+        actualSpendAtTriggerMinor: { type: integer }
+        actualSpendLatestMinor: { type: integer }
+        triggeredAt: { type: string, format: date-time }
+        acknowledgedAt: { type: [string, 'null'], format: date-time }
+        resolvedAt: { type: [string, 'null'], format: date-time }
+        resolvedReason: { type: [string, 'null'], enum: [spend_dropped, budget_increased, budget_archived, null] }
+        reopenedCount: { type: integer }
+
+    AlertEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/AlertItem' }
+
+    AlertListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/AlertItem' }
+        meta:
+          allOf:
+            - $ref: '#/components/schemas/PaginationMeta'
+            - type: object
+              required: [unreadCount]
+              properties:
+                unreadCount: { type: integer }
+
+    ActivityListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items:
+            type: object
+            required: [_id, ownerId, action, entityType, description, currency, createdAt]
+            properties:
+              _id: { $ref: '#/components/schemas/ObjectId' }
+              ownerId: { $ref: '#/components/schemas/ObjectId' }
+              action: { type: string }
+              entityType: { type: string }
+              entityId: { type: [string, 'null'] }
+              description: { type: string }
+              currency: { type: string, const: INR }
+              metadata: { type: object }
+              createdAt: { type: string, format: date-time }
+        meta: { $ref: '#/components/schemas/PaginationMeta' }
+
+    DashboardSummaryEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [month, currency, actualSpend, estimatedResources, budgets, optimization, alerts, recentActivity, byProvider, byCategory, byProject, dailyTrend]
+          properties:
+            month: { $ref: '#/components/schemas/MonthKey' }
+            currency: { type: string, const: INR }
+            actualSpend: { type: object }
+            estimatedResources: { type: object }
+            budgets: { type: object }
+            optimization: { type: object }
+            alerts: { type: object }
+            recentActivity: { type: array, items: { type: object } }
+            byProvider: { type: array, items: { type: object } }
+            byCategory: { type: array, items: { type: object } }
+            byProject: { type: array, items: { type: object } }
+            dailyTrend: { type: array, items: { type: object } }
+
+    DashboardTrendsEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [months, currency, items]
+          properties:
+            months: { type: integer }
+            currency: { type: string, const: INR }
+            items: { type: array, items: { type: object } }
+
+    DashboardProviderBreakdownEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [month, currency, items, totals]
+          properties:
+            month: { $ref: '#/components/schemas/MonthKey' }
+            currency: { type: string, const: INR }
+            items: { type: array, items: { type: object } }
+            totals: { type: object }
+
+    AnalyticsSpendingEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [month, months, currency, dailySpend, monthlySpend, byCategory, byProvider, comparison]
+          properties:
+            month: { $ref: '#/components/schemas/MonthKey' }
+            months: { type: integer }
+            currency: { type: string, const: INR }
+            dailySpend: { type: array, items: { type: object } }
+            monthlySpend: { type: array, items: { type: object } }
+            byCategory: { type: array, items: { type: object } }
+            byProvider: { type: array, items: { type: object } }
+            comparison: { type: object }
+
+    AnalyticsForecastEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MonthEndForecast'
+            - type: object
+              required: [month, currency, budgetLimitMinor]
+              properties:
+                month: { $ref: '#/components/schemas/MonthKey' }
+                currency: { type: string, const: INR }
+                budgetLimitMinor: { type: [integer, 'null'] }
+
+    AnalyticsProjectsEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [month, currency, items]
+          properties:
+            month: { $ref: '#/components/schemas/MonthKey' }
+            currency: { type: string, const: INR }
+            items: { type: array, items: { type: object } }
+
+    OptimizationEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [month, currency, lowUtilizationThreshold, items, totalPotentialMonthlySavingsMinor, savingsEligibleCount, concentrationRiskCount, methodology]
+          properties:
+            month: { $ref: '#/components/schemas/MonthKey' }
+            currency: { type: string, const: INR }
+            lowUtilizationThreshold: { type: number }
+            items: { type: array, items: { type: object } }
+            totalPotentialMonthlySavingsMinor: { type: integer }
+            savingsEligibleCount: { type: integer }
+            concentrationRiskCount: { type: integer }
+            methodology: { type: string }
+
+    DemoResetEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [ownerId, currentMonth, projectsCount, resourcesCount, expensesCount, budgetsCount, alertsCount]
+          properties:
+            ownerId: { $ref: '#/components/schemas/ObjectId' }
+            currentMonth: { $ref: '#/components/schemas/MonthKey' }
+            projectsCount: { type: integer }
+            resourcesCount: { type: integer }
+            expensesCount: { type: integer }
+            budgetsCount: { type: integer }
+            alertsCount: { type: integer }

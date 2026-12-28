@@ -64,6 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return res.user;
     },
     onSuccess: (user) => {
+      queryClient.clear();
       queryClient.setQueryData(queryKeys.auth.me, user);
     },
   });
@@ -74,6 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return res.user;
     },
     onSuccess: (user) => {
+      queryClient.clear();
       queryClient.setQueryData(queryKeys.auth.me, user);
     },
   });

@@ -282,4 +282,112 @@ describe('Integration: Dashboard, Analytics, Optimization & Demo Seed', () => {
     expect(resetRes.body.data.resourcesCount).toBe(24);
     expect(resetRes.body.data.alertsCount).toBe(first.alertsCount);
   });
+
+  it('does not double-count overlapping budgets in dashboard summary and returns null when no exact-scope budget exists (H1)', async () => {
+    const { agent, csrfToken } = await registerAndLoginTestUser(app);
+    const currentMonth = getIstMonthKey(new Date());
+
+    const p1Res = await agent
+      .post('/api/v1/projects')
+      .set('X-CSRF-Token', csrfToken)
+      .send({ name: 'Alpha Project' });
+    const p2Res = await agent
+      .post('/api/v1/projects')
+      .set('X-CSRF-Token', csrfToken)
+      .send({ name: 'Beta Project' });
+    const p1Id = p1Res.body.data._id;
+    const p2Id = p2Res.body.data._id;
+
+    await agent
+      .post('/api/v1/expenses')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId: p1Id,
+        provider: 'aws',
+        category: 'compute',
+        description: 'Alpha AWS',
+        amountMinor: 60_000,
+        incurredAt: `${currentMonth}-02`,
+      });
+    await agent
+      .post('/api/v1/expenses')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId: p2Id,
+        provider: 'gcp',
+        category: 'storage',
+        description: 'Beta GCP',
+        amountMinor: 40_000,
+        incurredAt: `${currentMonth}-02`,
+      });
+
+    // Overlapping budgets: Global (200k) + Project Alpha (100k) + Alpha+AWS (80k) + Beta+GCP (50k)
+    await agent
+      .post('/api/v1/budgets')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        month: currentMonth,
+        name: 'Global Budget',
+        monthlyLimitMinor: 200_000,
+      });
+    await agent
+      .post('/api/v1/budgets')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId: p1Id,
+        month: currentMonth,
+        name: 'Alpha Budget',
+        monthlyLimitMinor: 100_000,
+      });
+    await agent
+      .post('/api/v1/budgets')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId: p1Id,
+        provider: 'aws',
+        month: currentMonth,
+        name: 'Alpha AWS Budget',
+        monthlyLimitMinor: 80_000,
+      });
+    await agent
+      .post('/api/v1/budgets')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId: p2Id,
+        provider: 'gcp',
+        month: currentMonth,
+        name: 'Beta GCP Budget',
+        monthlyLimitMinor: 50_000,
+      });
+
+    // Unfiltered summary uses ONLY Global budget (200k limit, 100k actual -> 50%)
+    const unfilteredRes = await agent.get(
+      `/api/v1/dashboard/summary?month=${currentMonth}`,
+    );
+    expect(unfilteredRes.status).toBe(200);
+    expect(unfilteredRes.body.data.budgets.count).toBe(4);
+    expect(unfilteredRes.body.data.budgets.totalLimitMinor).toBe(200_000);
+    expect(unfilteredRes.body.data.budgets.totalActualSpendMinor).toBe(100_000);
+    expect(unfilteredRes.body.data.budgets.overallUtilizationPct).toBe(50);
+
+    // Filtered by projectId=p2 (no project-wide budget, only p2+gcp sub-budget) -> overallUtilizationPct: null
+    const p2SummaryRes = await agent.get(
+      `/api/v1/dashboard/summary?month=${currentMonth}&projectId=${p2Id}`,
+    );
+    expect(p2SummaryRes.status).toBe(200);
+    expect(p2SummaryRes.body.data.budgets.count).toBe(1);
+    expect(p2SummaryRes.body.data.budgets.overallUtilizationPct).toBeNull();
+    expect(p2SummaryRes.body.data.actualSpend.forecast.remainingBudgetMinor).toBeNull();
+
+    // analytics/projects must NOT fall back to Beta+GCP sub-budget for Beta project-wide limit
+    const analyticsProjectsRes = await agent.get(
+      `/api/v1/analytics/projects?month=${currentMonth}`,
+    );
+    expect(analyticsProjectsRes.status).toBe(200);
+    const betaItem = analyticsProjectsRes.body.data.items.find(
+      (i: { projectId: string }) => i.projectId === p2Id,
+    );
+    expect(betaItem.budgetLimitMinor).toBeNull();
+    expect(betaItem.utilizationPct).toBeNull();
+  });
 });

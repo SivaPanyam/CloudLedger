@@ -47,22 +47,10 @@ function normalizeOrigin(raw: string): string | null {
   }
 }
 
-function isOriginAllowed(req: Request, rawOrigin: string): boolean {
+function isOriginAllowed(rawOrigin: string): boolean {
   const origin = normalizeOrigin(rawOrigin);
   if (!origin) return false;
-
-  if (env.ALLOWED_ORIGINS.includes(origin)) {
-    return true;
-  }
-
-  const host = req.get('host');
-  if (host) {
-    const sameOrigin = `${req.protocol}://${host}`;
-    if (origin === sameOrigin) {
-      return true;
-    }
-  }
-  return false;
+  return env.ALLOWED_ORIGINS.includes(origin);
 }
 
 export function verifyCsrf(
@@ -78,37 +66,17 @@ export function verifyCsrf(
   const headerToken = req.header(CSRF_HEADER_NAME);
   const cookieToken = req.cookies?.[CSRF_COOKIE_NAME];
 
-  if (typeof headerToken === 'string' && headerToken.length > 0) {
-    if (typeof cookieToken === 'string' && timingSafeMatch(headerToken, cookieToken)) {
-      next();
-      return;
-    }
-    next(forbidden('Invalid CSRF token', 'CSRF_TOKEN_INVALID'));
+  if (typeof headerToken !== 'string' || headerToken.length === 0) {
+    next(forbidden('Missing CSRF token', 'CSRF_TOKEN_MISSING'));
     return;
   }
 
-  // Fallback for authenticated mutating requests: verify same-origin Origin header
-  const origin = req.header('origin');
-  if (typeof origin === 'string' && origin.length > 0) {
-    if (isOriginAllowed(req, origin)) {
-      next();
-      return;
-    }
-    next(forbidden('Cross-origin request rejected', 'CSRF_ORIGIN_DENIED'));
+  if (typeof cookieToken === 'string' && timingSafeMatch(headerToken, cookieToken)) {
+    next();
     return;
   }
 
-  const referer = req.header('referer');
-  if (typeof referer === 'string' && referer.length > 0) {
-    if (isOriginAllowed(req, referer)) {
-      next();
-      return;
-    }
-    next(forbidden('Cross-origin referer rejected', 'CSRF_ORIGIN_DENIED'));
-    return;
-  }
-
-  next(forbidden('Missing CSRF token or allowed Origin header', 'CSRF_TOKEN_MISSING'));
+  next(forbidden('Invalid CSRF token', 'CSRF_TOKEN_INVALID'));
 }
 
 export function verifyAuthOrigin(
@@ -118,7 +86,7 @@ export function verifyAuthOrigin(
 ): void {
   const origin = req.header('origin');
   if (typeof origin === 'string' && origin.length > 0) {
-    if (!isOriginAllowed(req, origin)) {
+    if (!isOriginAllowed(origin)) {
       next(forbidden('Origin not permitted for authentication', 'CSRF_ORIGIN_DENIED'));
       return;
     }
@@ -128,7 +96,7 @@ export function verifyAuthOrigin(
 
   const referer = req.header('referer');
   if (typeof referer === 'string' && referer.length > 0) {
-    if (!isOriginAllowed(req, referer)) {
+    if (!isOriginAllowed(referer)) {
       next(forbidden('Referer not permitted for authentication', 'CSRF_ORIGIN_DENIED'));
       return;
     }

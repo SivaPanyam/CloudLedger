@@ -1,25 +1,44 @@
 import type { NextFunction, Request, Response } from 'express';
 import { badRequest } from '../utils/errors.js';
 
-function findUnsafeKey(value: unknown, depth = 0): string | null {
-  if (depth > 32 || value === null || typeof value !== 'object') {
+const MAX_BODY_DEPTH = 32;
+const PROHIBITED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+type BodySafetyIssue =
+  | { code: 'INVALID_BODY_KEY'; message: string; details: { key: string } }
+  | { code: 'PAYLOAD_TOO_DEEP'; message: string; details: { maxDepth: number } };
+
+function checkBodySafety(value: unknown, depth = 0): BodySafetyIssue | null {
+  if (value === null || typeof value !== 'object') {
     return null;
+  }
+
+  if (depth > MAX_BODY_DEPTH) {
+    return {
+      code: 'PAYLOAD_TOO_DEEP',
+      message: 'Request body exceeds maximum nesting depth',
+      details: { maxDepth: MAX_BODY_DEPTH },
+    };
   }
 
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = findUnsafeKey(item, depth + 1);
-      if (found) return found;
+      const issue = checkBodySafety(item, depth + 1);
+      if (issue) return issue;
     }
     return null;
   }
 
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key.startsWith('$') || key.includes('.') || key === '__proto__' || key === 'constructor') {
-      return key;
+    if (key.startsWith('$') || key.includes('.') || PROHIBITED_KEYS.has(key)) {
+      return {
+        code: 'INVALID_BODY_KEY',
+        message: 'Request body contains prohibited key characters',
+        details: { key },
+      };
     }
-    const nested = findUnsafeKey(record[key], depth + 1);
+    const nested = checkBodySafety(record[key], depth + 1);
     if (nested) return nested;
   }
   return null;
@@ -31,15 +50,9 @@ export function sanitizeBody(
   next: NextFunction,
 ): void {
   if (req.body !== undefined) {
-    const unsafeKey = findUnsafeKey(req.body);
-    if (unsafeKey) {
-      next(
-        badRequest(
-          'Request body contains prohibited key characters',
-          'INVALID_BODY_KEY',
-          { key: unsafeKey },
-        ),
-      );
+    const issue = checkBodySafety(req.body);
+    if (issue) {
+      next(badRequest(issue.message, issue.code, issue.details));
       return;
     }
   }

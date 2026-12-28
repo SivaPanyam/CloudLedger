@@ -9,6 +9,7 @@ import {
 
 export const listAlertsQuerySchema = paginationQuerySchema.extend({
   status: z.enum([...ALERT_STATUSES, 'all']).optional(),
+  activeOnly: booleanQuerySchema.optional(),
   month: monthKeySchema.optional(),
   severity: z.enum(ALERT_SEVERITIES).optional(),
   read: booleanQuerySchema.optional(),

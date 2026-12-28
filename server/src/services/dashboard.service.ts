@@ -103,61 +103,29 @@ function filterBudgetsForScope<T extends Pick<LeanBudget, 'projectId' | 'provide
   });
 }
 
+function findExactScopeBudget<
+  T extends Pick<LeanBudget, 'projectId' | 'provider'>,
+>(budgets: readonly T[], filter: ScopeFilter): T | null {
+  const targetProjectId = filter.projectId ?? null;
+  const targetProvider = filter.provider ?? null;
+
+  return (
+    budgets.find(
+      (b) =>
+        (b.projectId ? String(b.projectId) : null) === targetProjectId &&
+        (b.provider ?? null) === targetProvider,
+    ) ?? null
+  );
+}
+
 function resolveScopedBudgetLimitMinor(
   budgets: readonly Pick<LeanBudget, 'projectId' | 'provider' | 'monthlyLimitMinor'>[],
   filter: ScopeFilter,
 ): number | null {
   if (budgets.length === 0) return null;
 
-  if (filter.projectId && filter.provider) {
-    const exact = budgets.filter(
-      (b) =>
-        String(b.projectId ?? '') === filter.projectId &&
-        b.provider === filter.provider,
-    );
-    if (exact.length > 0) {
-      return exact.reduce((acc, b) => acc + b.monthlyLimitMinor, 0);
-    }
-    return null;
-  }
-
-  if (filter.projectId) {
-    const projectOnly = budgets.filter(
-      (b) => String(b.projectId ?? '') === filter.projectId && b.provider === null,
-    );
-    if (projectOnly.length > 0) {
-      return projectOnly.reduce((acc, b) => acc + b.monthlyLimitMinor, 0);
-    }
-    const anyForProject = budgets.filter(
-      (b) => String(b.projectId ?? '') === filter.projectId,
-    );
-    return anyForProject.length > 0
-      ? anyForProject.reduce((acc, b) => acc + b.monthlyLimitMinor, 0)
-      : null;
-  }
-
-  if (filter.provider) {
-    const providerGlobal = budgets.filter(
-      (b) => b.projectId === null && b.provider === filter.provider,
-    );
-    if (providerGlobal.length > 0) {
-      return providerGlobal.reduce((acc, b) => acc + b.monthlyLimitMinor, 0);
-    }
-    const anyForProvider = budgets.filter((b) => b.provider === filter.provider);
-    return anyForProvider.length > 0
-      ? anyForProvider.reduce((acc, b) => acc + b.monthlyLimitMinor, 0)
-      : null;
-  }
-
-  // Unfiltered: prefer global budget (projectId: null, provider: null) to avoid double-counting sub-budgets
-  const globalBudgets = budgets.filter(
-    (b) => b.projectId === null && b.provider === null,
-  );
-  if (globalBudgets.length > 0) {
-    return globalBudgets.reduce((acc, b) => acc + b.monthlyLimitMinor, 0);
-  }
-
-  return budgets.reduce((acc, b) => acc + b.monthlyLimitMinor, 0);
+  const exact = findExactScopeBudget(budgets, filter);
+  return exact ? exact.monthlyLimitMinor : null;
 }
 
 export async function getDashboardSummary(
@@ -337,20 +305,22 @@ export async function getDashboardSummary(
   // Scoped budgets & risk summary
   const scopedBudgets = filterBudgetsForScope(activeBudgets, scopeFilter);
   const riskSummary = { healthy: 0, warning: 0, high: 0, exceeded: 0 };
-  let budgetsTotalLimitMinor = 0;
-  let budgetsTotalActualSpendMinor = 0;
 
-  for (const budget of scopedBudgets) {
+  const computeBudgetActualMinor = (
+    budget: Pick<LeanBudget, 'projectId' | 'provider'>,
+  ): number => {
     const bProjId = budget.projectId ? String(budget.projectId) : null;
-    let budgetActualMinor = 0;
+    let total = 0;
     for (const bucket of allMonthBuckets) {
       if (bProjId !== null && String(bucket._id.projectId) !== bProjId) continue;
       if (budget.provider !== null && bucket._id.provider !== budget.provider) continue;
-      budgetActualMinor += bucket.totalMinor;
+      total += bucket.totalMinor;
     }
+    return total;
+  };
 
-    budgetsTotalLimitMinor += budget.monthlyLimitMinor;
-    budgetsTotalActualSpendMinor += budgetActualMinor;
+  for (const budget of scopedBudgets) {
+    const budgetActualMinor = computeBudgetActualMinor(budget);
 
     const evalResult = evaluateBudgetThresholds(
       budgetActualMinor,
@@ -368,10 +338,21 @@ export async function getDashboardSummary(
     }
   }
 
-  const scopedBudgetLimitForForecast = resolveScopedBudgetLimitMinor(
-    activeBudgets,
-    scopeFilter,
-  );
+  // Avoid double-counting overlapping scopes (global + project + provider): use exact matching scope budget only
+  const exactScopeBudget = findExactScopeBudget(activeBudgets, scopeFilter);
+  const budgetsTotalLimitMinor = exactScopeBudget
+    ? exactScopeBudget.monthlyLimitMinor
+    : 0;
+  const budgetsTotalActualSpendMinor = exactScopeBudget
+    ? computeBudgetActualMinor(exactScopeBudget)
+    : 0;
+  const overallUtilizationPct = exactScopeBudget
+    ? computePct(budgetsTotalActualSpendMinor, budgetsTotalLimitMinor)
+    : null;
+
+  const scopedBudgetLimitForForecast = exactScopeBudget
+    ? exactScopeBudget.monthlyLimitMinor
+    : null;
   const forecast = calculateMonthEndForecast({
     mtdActualMinor: mtdTotalMinor,
     monthKey: month,
@@ -451,10 +432,7 @@ export async function getDashboardSummary(
       count: scopedBudgets.length,
       totalLimitMinor: budgetsTotalLimitMinor,
       totalActualSpendMinor: budgetsTotalActualSpendMinor,
-      overallUtilizationPct: computePct(
-        budgetsTotalActualSpendMinor,
-        budgetsTotalLimitMinor,
-      ),
+      overallUtilizationPct,
       riskSummary,
     },
     optimization: {
@@ -990,11 +968,6 @@ export async function getAnalyticsProjects(
       const projectWide = pBudgets.filter((b) => b.provider === null);
       if (projectWide.length > 0) {
         budgetLimitMinor = projectWide.reduce(
-          (sum, b) => sum + b.monthlyLimitMinor,
-          0,
-        );
-      } else {
-        budgetLimitMinor = pBudgets.reduce(
           (sum, b) => sum + b.monthlyLimitMinor,
           0,
         );

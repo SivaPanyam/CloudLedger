@@ -87,9 +87,25 @@ export function calculateMonthEndForecast(input: MonthEndForecastInput): MonthEn
 
   const mtdBig = BigInt(mtdActualMinor);
   const daysBig = BigInt(daysInMonth);
+  const maxSafeBig = BigInt(Number.MAX_SAFE_INTEGER);
 
   if (monthKey < currentMonthKey) {
-    const dailyAverageMinor = Number(halfUpDivideBigInt(mtdBig, daysBig));
+    const dailyAverageBig = halfUpDivideBigInt(mtdBig, daysBig);
+    if (dailyAverageBig > maxSafeBig) {
+      return {
+        mtdActualMinor,
+        projectedMonthEndMinor: null,
+        elapsedDays: daysInMonth,
+        daysInMonth,
+        elapsedFraction: 1,
+        dailyAverageMinor: null,
+        remainingBudgetMinor,
+        forecastOverspendMinor: null,
+        basis: 'invalid',
+        assumptions: 'Projected spend exceeds safe integer precision limits.',
+      };
+    }
+    const dailyAverageMinor = Number(dailyAverageBig);
     const projectedMonthEndMinor = mtdActualMinor;
     const forecastOverspendMinor = hasLimit
       ? Math.max(0, projectedMonthEndMinor - monthlyLimitMinor)
@@ -110,8 +126,26 @@ export function calculateMonthEndForecast(input: MonthEndForecastInput): MonthEn
   }
 
   const elapsedBig = BigInt(elapsedDays);
-  const dailyAverageMinor = Number(halfUpDivideBigInt(mtdBig, elapsedBig));
-  const projectedMonthEndMinor = Number(halfUpDivideBigInt(mtdBig * daysBig, elapsedBig));
+  const dailyAverageBig = halfUpDivideBigInt(mtdBig, elapsedBig);
+  const projectedBig = halfUpDivideBigInt(mtdBig * daysBig, elapsedBig);
+
+  if (dailyAverageBig > maxSafeBig || projectedBig > maxSafeBig) {
+    return {
+      mtdActualMinor,
+      projectedMonthEndMinor: null,
+      elapsedDays,
+      daysInMonth,
+      elapsedFraction,
+      dailyAverageMinor: null,
+      remainingBudgetMinor,
+      forecastOverspendMinor: null,
+      basis: 'invalid',
+      assumptions: 'Projected spend exceeds safe integer precision limits.',
+    };
+  }
+
+  const dailyAverageMinor = Number(dailyAverageBig);
+  const projectedMonthEndMinor = Number(projectedBig);
   const forecastOverspendMinor = hasLimit
     ? Math.max(0, projectedMonthEndMinor - monthlyLimitMinor)
     : null;

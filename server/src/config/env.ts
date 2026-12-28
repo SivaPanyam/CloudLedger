@@ -18,6 +18,7 @@ if (fs.existsSync(rootEnvPath)) {
 }
 
 const DEV_FALLBACK_JWT_SECRET = 'cloudledger-dev-only-jwt-secret-min-32-chars!!';
+const EXAMPLE_PLACEHOLDER_JWT_SECRET = 'replace-with-a-secure-64-char-random-secret';
 
 const booleanStringSchema = z
   .union([z.boolean(), z.string()])
@@ -78,8 +79,14 @@ export function parseEnv(input: NodeJS.ProcessEnv = process.env): AppEnv {
 
   let jwtSecret = data.JWT_SECRET?.trim() ?? '';
   if (isProd) {
-    if (jwtSecret.length < 32) {
-      throw new Error('JWT_SECRET must be at least 32 characters in production');
+    if (
+      jwtSecret.length < 32 ||
+      jwtSecret === DEV_FALLBACK_JWT_SECRET ||
+      jwtSecret === EXAMPLE_PLACEHOLDER_JWT_SECRET
+    ) {
+      throw new Error(
+        'JWT_SECRET must be a strong non-default secret of at least 32 characters in production',
+      );
     }
   } else if (jwtSecret.length < 32) {
     if (data.NODE_ENV === 'development') {
@@ -91,7 +98,7 @@ export function parseEnv(input: NodeJS.ProcessEnv = process.env): AppEnv {
   }
 
   const allowedOrigins = data.ALLOWED_ORIGINS.split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter((origin) => origin.length > 0);
 
   return {

@@ -86,18 +86,25 @@ async function applyCrossedAlertUpdate(
   const severity = severityForThreshold(threshold);
 
   if (existing.status === 'resolved') {
-    existing.status = 'open';
-    existing.read = false;
-    existing.resolvedAt = null;
-    existing.resolvedReason = null;
-    existing.triggeredAt = now;
-    existing.reopenedCount += 1;
-    existing.title = title;
-    existing.message = message;
-    existing.severity = severity;
-    existing.monthlyLimitMinor = budget.monthlyLimitMinor;
-    existing.actualSpendLatestMinor = actualSpendMinor;
-    await existing.save();
+    await AlertModel.findOneAndUpdate(
+      { _id: existing._id, ownerId: existing.ownerId, status: 'resolved' },
+      {
+        $set: {
+          status: 'open',
+          read: false,
+          resolvedAt: null,
+          resolvedReason: null,
+          triggeredAt: now,
+          title,
+          message,
+          severity,
+          monthlyLimitMinor: budget.monthlyLimitMinor,
+          actualSpendLatestMinor: actualSpendMinor,
+        },
+        $inc: { reopenedCount: 1 },
+      },
+      { returnDocument: 'after' },
+    );
     return;
   }
 
@@ -147,6 +154,17 @@ export async function recomputeBudgetAlerts(
     const existing = existingByThreshold.get(threshold);
 
     if (existing) {
+      if (existing.status === 'resolved') {
+        const stillActive = await BudgetModel.exists({
+          _id: budget._id,
+          ownerId,
+          active: true,
+        });
+        if (!stillActive) {
+          await resolveAlertsForArchivedBudget(ownerId, budget._id);
+          return;
+        }
+      }
       await applyCrossedAlertUpdate(
         existing,
         budget,
@@ -156,6 +174,16 @@ export async function recomputeBudgetAlerts(
         now,
       );
       continue;
+    }
+
+    const stillActive = await BudgetModel.exists({
+      _id: budget._id,
+      ownerId,
+      active: true,
+    });
+    if (!stillActive) {
+      await resolveAlertsForArchivedBudget(ownerId, budget._id);
+      return;
     }
 
     const { title, message } = buildAlertCopy(
@@ -192,6 +220,7 @@ export async function recomputeBudgetAlerts(
       if (isDuplicateKeyError(err)) {
         // Concurrent request created the alert first; re-fetch and update idempotently
         const concurrentExisting = await AlertModel.findOne({
+          ownerId,
           budgetId: budget._id,
           month: budget.month,
           threshold,
@@ -212,19 +241,19 @@ export async function recomputeBudgetAlerts(
     }
   }
 
-  // 2. Resolve any existing alerts whose threshold is no longer crossed
+  // 2. Resolve any existing open/acknowledged alerts whose threshold is no longer crossed
   for (const alert of existingAlerts) {
     if (crossedSet.has(alert.threshold)) {
       continue;
     }
-    alert.monthlyLimitMinor = budget.monthlyLimitMinor;
-    alert.actualSpendLatestMinor = actualSpendMinor;
     if (alert.status === 'open' || alert.status === 'acknowledged') {
+      alert.monthlyLimitMinor = budget.monthlyLimitMinor;
+      alert.actualSpendLatestMinor = actualSpendMinor;
       alert.status = 'resolved';
       alert.resolvedAt = now;
       alert.resolvedReason = reasonIfResolved;
+      await alert.save();
     }
-    await alert.save();
   }
 }
 
@@ -287,6 +316,13 @@ export async function listAlerts(
   if (query.status && query.status !== 'all') {
     filter.status = query.status;
   }
+  if (query.activeOnly) {
+    if (query.status === 'resolved') {
+      filter.status = { $in: [] };
+    } else if (!query.status || query.status === 'all') {
+      filter.status = { $in: ['open', 'acknowledged'] };
+    }
+  }
   if (query.month) {
     filter.month = query.month;
   }
@@ -331,7 +367,7 @@ export async function markAlertRead(
   const alert = await AlertModel.findOneAndUpdate(
     { _id: alertId, ownerId },
     { $set: { read: true } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!alert) {
     throw notFound('Alert not found', 'ALERT_NOT_FOUND');

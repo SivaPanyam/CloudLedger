@@ -9,6 +9,9 @@ import {
   safePositiveMinorSchema,
 } from './common.schema.js';
 
+const ISO_DATETIME_WITH_OFFSET_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
+
 const incurredAtSchema = z
   .union([z.date(), z.string().trim().min(1)])
   .transform((val, ctx): Date => {
@@ -22,11 +25,21 @@ const incurredAtSchema = z
     if (isValidDateString(val)) {
       return parseIstDateToUtc(val);
     }
+    const isoMatch = ISO_DATETIME_WITH_OFFSET_REGEX.exec(val);
+    if (!isoMatch || !isValidDateString(val.slice(0, 10))) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'incurredAt must be a valid YYYY-MM-DD or ISO-8601 datetime with timezone offset/Z',
+      });
+      return z.NEVER;
+    }
     const parsed = new Date(val);
     if (Number.isNaN(parsed.getTime())) {
       ctx.addIssue({
         code: 'custom',
-        message: 'incurredAt must be a valid YYYY-MM-DD or ISO-8601 datetime',
+        message:
+          'incurredAt must be a valid YYYY-MM-DD or ISO-8601 datetime with timezone offset/Z',
       });
       return z.NEVER;
     }
@@ -40,6 +53,7 @@ export const createExpenseSchema = z.object({
   category: z.string().trim().toLowerCase().min(1, 'Category is required').max(64),
   description: z.string().trim().min(1, 'Description is required').max(500),
   amountMinor: safePositiveMinorSchema,
+  currency: z.literal('INR').optional(),
   incurredAt: incurredAtSchema,
 });
 
@@ -51,6 +65,7 @@ export const updateExpenseSchema = z
     category: z.string().trim().toLowerCase().min(1).max(64).optional(),
     description: z.string().trim().min(1).max(500).optional(),
     amountMinor: safePositiveMinorSchema.optional(),
+    currency: z.literal('INR').optional(),
     incurredAt: incurredAtSchema.optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {

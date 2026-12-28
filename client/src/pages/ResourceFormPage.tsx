@@ -166,6 +166,19 @@ export function ResourceFormPage() {
       const utilTrimmed = values.utilizationPercentage.trim();
       const utilizationPercentage = utilTrimmed === '' ? null : Number(utilTrimmed);
 
+      let utilizationMeasuredAt: string | null = null;
+      if (utilizationPercentage !== null) {
+        if (
+          isEdit &&
+          detailQuery.data &&
+          detailQuery.data.utilizationPercentage === utilizationPercentage
+        ) {
+          utilizationMeasuredAt = detailQuery.data.utilizationMeasuredAt;
+        } else {
+          utilizationMeasuredAt = new Date().toISOString();
+        }
+      }
+
       const payload = {
         projectId: values.projectId,
         name: values.name,
@@ -176,8 +189,7 @@ export function ResourceFormPage() {
         status: values.status,
         estimatedMonthlyCostMinor: parseRupeesToMinor(values.estimatedMonthlyCostInr),
         utilizationPercentage,
-        utilizationMeasuredAt:
-          utilizationPercentage !== null ? new Date().toISOString() : null,
+        utilizationMeasuredAt,
         tags,
         notes: values.notes,
       };

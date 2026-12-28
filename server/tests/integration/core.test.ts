@@ -54,16 +54,38 @@ describe('Slice 3 & 4 integration: auth, CSRF, CRUD & alert lifecycle', () => {
     expect(nosql.status).toBe(400);
     expect(nosql.body.error.code).toBe('INVALID_BODY_KEY');
 
+    // Deep-nested '$' key (depth > 32) and 'prototype' key rejected (M4)
+    let deepPayload: Record<string, unknown> = { $ne: '1' };
+    for (let i = 0; i < 34; i += 1) {
+      deepPayload = { nested: deepPayload };
+    }
+    const deepNosql = await agent
+      .post('/api/v1/projects')
+      .set('X-CSRF-Token', csrfToken)
+      .send(deepPayload);
+    expect(deepNosql.status).toBe(400);
+    expect(['INVALID_BODY_KEY', 'PAYLOAD_TOO_DEEP']).toContain(
+      deepNosql.body.error.code,
+    );
+
+    const protoRes = await agent
+      .post('/api/v1/projects')
+      .set('X-CSRF-Token', csrfToken)
+      .send({ name: 'Core', prototype: { polluted: true } });
+    expect(protoRes.status).toBe(400);
+    expect(protoRes.body.error.code).toBe('INVALID_BODY_KEY');
+
     // Missing CSRF & Origin rejected on mutating authenticated route
     const noCsrf = await agent.post('/api/v1/projects').send({ name: 'Core' });
     expect(noCsrf.status).toBe(403);
 
-    // Same-origin Origin fallback works when X-CSRF-Token omitted
-    const originFallback = await agent
+    // Missing X-CSRF-Token rejected even with matching Origin (H3)
+    const originWithoutToken = await agent
       .post('/api/v1/projects')
       .set('Origin', TEST_ORIGIN)
       .send({ name: 'Core Platform' });
-    expect(originFallback.status).toBe(201);
+    expect(originWithoutToken.status).toBe(403);
+    expect(originWithoutToken.body.error.code).toBe('CSRF_TOKEN_MISSING');
 
     // Change password rotates cookies & invalidates old tokenVersion
     const oldSessionAgent = request.agent(app);

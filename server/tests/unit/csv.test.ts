@@ -16,6 +16,8 @@ describe('csv domain', () => {
     expect(sanitizeCsvCell('-100')).toBe("'-100");
     expect(sanitizeCsvCell('@NOW()')).toBe("'@NOW()");
     expect(sanitizeCsvCell('\tmalicious')).toBe("'\tmalicious");
+    expect(sanitizeCsvCell('\n=CMD()')).toBe('"\'\n=CMD()"');
+    expect(sanitizeCsvCell('\u00a0=SUM(1,2)')).toBe('"\'\u00a0=SUM(1,2)"');
     expect(sanitizeCsvCell('compute, prod "A"')).toBe('"compute, prod ""A"""');
     expect(sanitizeCsvCell('=1+1,test')).toBe('"\'=1+1,test"');
     expect(sanitizeCsvCell(null)).toBe('');

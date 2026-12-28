@@ -30,16 +30,23 @@ CloudLedger solves this by enforcing strict financial separation between **Actua
 
 ## Screenshots
 
-> **Pending Manual Capture:** No screenshots have been generated or fabricated. See [`screenshots/README.md`](screenshots/README.md) for the exact browser capture checklist once running locally.
+Real browser screenshots captured from the production same-origin build (`http://localhost:5000`) seeded with the demo workspace via [`scripts/capture-screenshots.mjs`](scripts/capture-screenshots.mjs) (`0` console errors, `0` page errors, `0` failed requests, `0` horizontal overflow issues across `1440×900`, `1280×800`, `768×1024`, and `390×844`). See [`screenshots/README.md`](screenshots/README.md) for all 12 captured PNGs.
 
-Placeholder paths reserved in `screenshots/`:
-- `screenshots/01-overview-dashboard.png`
-- `screenshots/02-projects-resources.png`
-- `screenshots/03-expenses-csv-import.png`
-- `screenshots/04-budgets-alerts.png`
-- `screenshots/05-analytics-forecast.png`
-- `screenshots/06-optimization.png`
-- `screenshots/07-settings-dark-mode.png`
+### FinOps Overview Dashboard (Light & Dark Mode)
+![FinOps Overview Dashboard](screenshots/01-dashboard.png)
+
+![Dark Mode Dashboard](screenshots/09-dark-mode.png)
+
+### Spending Analytics & Run-Rate Forecast
+![Spending Analytics and Run-Rate Forecast](screenshots/06-analytics.png)
+
+### Cloud Resource Inventory & Budget Governance
+![Cloud Resource Inventory](screenshots/02-resource-inventory.png)
+
+![Monthly Budget Management](screenshots/05-budget-management.png)
+
+### Responsive Mobile View (`390×844`)
+![Mobile Dashboard](screenshots/10-mobile-dashboard.png)
 
 ---
 
@@ -162,13 +169,19 @@ Populate an idempotent multi-cloud demo workspace (projects, resources, expenses
 npm run seed
 ```
 
-Default seeded local demo account (configurable via `DEMO_USER_EMAIL` / `DEMO_USER_PASSWORD`):
+Default seeded local demo account (`.env.example` matches `server/src/seed/demoSeed.ts`; configurable via `DEMO_USER_EMAIL` / `DEMO_USER_PASSWORD`):
 - **Email**: `demo@cloudledger.local`
 - **Password**: `DemoLedger@2026!`
 
 ---
 
 ## Testing & Verification Commands
+
+Verified locally against Node.js and MongoDB `8.2.6`:
+- **49 server tests** (`29` unit + `20` integration across `13` Vitest files against MongoDB `8.2.6`)
+- **15 client tests** (`4` Vitest + React Testing Library files)
+- **1 live Playwright E2E smoke test** (`client/e2e/smoke.spec.ts` in Chromium against production same-origin Express 5 + MongoDB `8.2.6`)
+- **Browser & responsive verification** (`scripts/capture-screenshots.mjs`): **0 console errors / 0 page errors / 0 failed requests / 0 overflow issues** across `1440×900`, `1280×800`, `768×1024`, and `390×844`
 
 ```bash
 # Lint across workspaces
@@ -177,19 +190,19 @@ npm run lint
 # Typecheck server and client
 npm run typecheck
 
-# Run all server unit + integration tests
+# Run all 49 server unit + integration tests
 npm run test:server
 
-# Run server unit tests only
+# Run server unit tests only (29 tests)
 npm run test:unit --workspace=server
 
-# Run server integration tests only
+# Run server integration tests only (20 tests)
 npm run test:integration --workspace=server
 
-# Run client Vitest + React Testing Library tests
+# Run 15 client Vitest + React Testing Library tests
 npm run test:client
 
-# Run Playwright E2E smoke test (requires app running on :5173 and API on :5000)
+# Run Playwright E2E smoke test (against live dev or production servers)
 npm run test:e2e --workspace=client
 
 # Build client and server bundles
@@ -200,7 +213,7 @@ npm run build
 
 ## API Overview
 
-All REST endpoints are mounted under `/api/v1` and return a consistent `{ success, data, meta }` or `{ success, error, requestId }` JSON envelope. See [`docs/API.md`](docs/API.md) for the complete endpoint reference.
+All REST endpoints are mounted under `/api/v1` and return a consistent `{ success, data, meta }` or `{ success, error, requestId }` JSON envelope. See [`docs/API.md`](docs/API.md) and the OpenAPI 3.1.0 specification in [`docs/openapi.yaml`](docs/openapi.yaml) for the complete endpoint reference.
 
 ---
 
@@ -208,21 +221,29 @@ All REST endpoints are mounted under `/api/v1` and return a consistent `{ succes
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Monorepo layout, minor-unit math, IST boundaries, accounting invariants, forecast/optimization logic, and deployment model
 - [`docs/API.md`](docs/API.md) — Complete `/api/v1` REST endpoint catalog, envelopes, error codes, and pagination
+- [`docs/openapi.yaml`](docs/openapi.yaml) — OpenAPI 3.1.0 contract (`38` paths, `55` operations)
 - [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) — All 8 Mongoose collections, schemas, indexes, and deletion policies
 - [`docs/SECURITY.md`](docs/SECURITY.md) — Authentication, CSRF, rate limiting, NoSQL sanitization, CSV neutralization, and redaction
 - [`docs/TESTING.md`](docs/TESTING.md) — Test pyramid, MongoDB test harness, Playwright setup, and latest verified runs
 - [`docs/DECISIONS.md`](docs/DECISIONS.md) — Architecture Decision Records (ADRs)
 - [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) — Known V1 scope boundaries and pending human steps
+- [`docs/DEMO_GUIDE.md`](docs/DEMO_GUIDE.md) — 2–3 minute live demonstration script
+- [`docs/INTERVIEW_PREPARATION.md`](docs/INTERVIEW_PREPARATION.md) — Technical architecture overview and interview Q&A
+- [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) — `v1.0.0-rc.1` release candidate summary and audit fixes
+- [`docs/AGY_DEVELOPMENT_LOG.md`](docs/AGY_DEVELOPMENT_LOG.md) — Antigravity (AGY) engineering & verification log
 - [`docs/AI_DEVELOPMENT_LOG.md`](docs/AI_DEVELOPMENT_LOG.md) — Code0 VS Code extension log template (pending human Code0 session)
 - [`docs/SUBMISSION_CHECKLIST.md`](docs/SUBMISSION_CHECKLIST.md) — Acceptance criteria mapped truthfully to verified vs pending human steps
+- [`docs/FINAL_ASSESSMENT_REPORT.md`](docs/FINAL_ASSESSMENT_REPORT.md) — Comprehensive engineering, security, testing, UX, and submission readiness report
 
 ---
 
-## Known Limitations & Code0 Note
+## Known Limitations & Pending Human Steps
 
 - **Manual Cloud Inventory**: V1 tracks cloud resources and expenses via manual forms and CSV imports without live AWS/Azure/GCP billing API polling.
 - **INR-Only Ledger**: All currency amounts are stored and reported exclusively in INR minor units (paise).
-- **Code0 Human Step Pending**: Integration evidence from the Code0 VS Code extension (`frigga.code0`) requires a manual human IDE session and is currently marked pending in [`docs/AI_DEVELOPMENT_LOG.md`](docs/AI_DEVELOPMENT_LOG.md).
+- **Linear Run-Rate Forecast (Not ML)**: Month-end projections use a deterministic linear MTD run-rate (`mtdActualMinor * daysInMonth / elapsedDays`) rather than machine learning or seasonality modeling.
+- **Code0 Human Step Pending**: Integration evidence from the mandatory Code0 VS Code extension (`frigga.code0`) requires a manual human IDE session and remains pending in [`docs/AI_DEVELOPMENT_LOG.md`](docs/AI_DEVELOPMENT_LOG.md).
+- **Live Cloud Deployment Pending**: Production same-origin serving (`client/dist` via Express 5) is verified locally; live cloud hosting remains pending deployment.
 
 ---
 

@@ -30,7 +30,7 @@ test.describe('CloudLedger End-to-End Smoke Flow', () => {
     await page.getByRole('button', { name: /new project/i }).click();
     await page.getByLabel(/project name/i).fill(projectName);
     await page.getByLabel(/description/i).fill('E2E smoke verification workload');
-    await page.getByRole('button', { name: /create project/i }).click();
+    await page.getByRole('dialog').getByRole('button', { name: /create project/i }).click();
     await expect(page.getByText(projectName)).toBeVisible();
 
     // 3. Create Resource

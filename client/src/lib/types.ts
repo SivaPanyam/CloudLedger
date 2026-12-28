@@ -322,7 +322,7 @@ export interface DashboardSummary {
     count: number;
     totalLimitMinor: number;
     totalActualSpendMinor: number;
-    overallUtilizationPct: number;
+    overallUtilizationPct: number | null;
     riskSummary: {
       healthy: number;
       warning: number;

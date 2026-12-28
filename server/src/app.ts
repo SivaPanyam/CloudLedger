@@ -70,6 +70,10 @@ export function createApp(): express.Express {
   app.use('/api', globalLimiter);
 
   const apiV1 = express.Router();
+  apiV1.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   apiV1.use('/', healthRouter);
   apiV1.use('/auth', authRouter);
   apiV1.use('/projects', projectsRouter);
@@ -91,7 +95,7 @@ export function createApp(): express.Express {
   });
 
   if (env.NODE_ENV === 'production') {
-    const clientDistPath = path.resolve(__dirname, '../../../client/dist');
+    const clientDistPath = path.resolve(__dirname, '../../client/dist');
     const indexHtmlPath = path.join(clientDistPath, 'index.html');
     if (fs.existsSync(indexHtmlPath)) {
       app.use(express.static(clientDistPath));

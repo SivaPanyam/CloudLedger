@@ -25,3 +25,4 @@ function createRateLimiter(max: number) {
 export const globalLimiter = createRateLimiter(300);
 export const authLimiter = createRateLimiter(30);
 export const importLimiter = createRateLimiter(20);
+export const demoResetLimiter = createRateLimiter(5);

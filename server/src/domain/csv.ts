@@ -13,7 +13,7 @@ export const EXPECTED_CSV_HEADERS = [
 export const MAX_CSV_BYTES = 2 * 1024 * 1024;
 export const MAX_CSV_ROWS = 5000;
 
-const FORMULA_INJECTION_PREFIX_REGEX = /^[ \t\r]*[=+\-@\t\r]/;
+const FORMULA_INJECTION_PREFIX_REGEX = /^[\s\u00a0]*[=+\-@\t\r\n]/;
 
 export interface ParsedExpenseCsvRow {
   rowNumber: number;

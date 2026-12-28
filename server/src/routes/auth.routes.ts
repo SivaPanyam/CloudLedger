@@ -95,6 +95,7 @@ const handleChangePassword: RequestHandler = async (req, res) => {
 
 authRouter.post(
   '/change-password',
+  authLimiter,
   requireAuth,
   verifyCsrf,
   validateBody(changePasswordSchema),
@@ -103,6 +104,7 @@ authRouter.post(
 
 authRouter.patch(
   '/password',
+  authLimiter,
   requireAuth,
   verifyCsrf,
   validateBody(changePasswordSchema),

@@ -98,5 +98,14 @@ describe('forecast domain', () => {
     });
     expect(invalid.basis).toBe('invalid');
     expect(invalid.projectedMonthEndMinor).toBeNull();
+
+    const overflow = calculateMonthEndForecast({
+      mtdActualMinor: Number.MAX_SAFE_INTEGER,
+      monthKey: '2026-03',
+      now: new Date('2026-03-01T10:00:00.000Z'),
+    });
+    expect(overflow.basis).toBe('invalid');
+    expect(overflow.projectedMonthEndMinor).toBeNull();
+    expect(overflow.dailyAverageMinor).toBeNull();
   });
 });

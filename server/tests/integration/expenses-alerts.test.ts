@@ -1,5 +1,7 @@
+import mongoose from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.js';
+import { ExpenseModel } from '../../src/models/expense.model.js';
 import { registerAndLoginTestUser } from '../helpers.js';
 import { clearTestDb, setupTestDb, teardownTestDb } from '../setup.js';
 
@@ -204,5 +206,107 @@ describe('Integration: Expenses, IST Midnight Boundaries, Alerts & CSV Export', 
     expect(a90Archived.resolvedReason).toBe('budget_archived');
     expect(a100Archived.status).toBe('resolved');
     expect(a100Archived.resolvedReason).toBe('spend_dropped');
+  });
+
+  it('rejects unsupported currency USD and invalid incurredAt dates with 400, and neutralizes newline formula prefixes in CSV export (M8, M10)', async () => {
+    const { agent, csrfToken, user } = await registerAndLoginTestUser(app);
+
+    const projRes = await agent
+      .post('/api/v1/projects')
+      .set('X-CSRF-Token', csrfToken)
+      .send({ name: 'Validation & CSV Project' });
+    const projectId = projRes.body.data._id;
+
+    // Unsupported currency USD rejected with 400 on expense, resource, and budget
+    const usdExpense = await agent
+      .post('/api/v1/expenses')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId,
+        provider: 'aws',
+        category: 'compute',
+        description: 'USD expense attempt',
+        amountMinor: 10_000,
+        currency: 'USD',
+        incurredAt: '2026-04-03',
+      });
+    expect(usdExpense.status).toBe(400);
+    expect(usdExpense.body.error.code).toBe('VALIDATION_ERROR');
+
+    const usdResource = await agent
+      .post('/api/v1/resources')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId,
+        name: 'usd-vm',
+        resourceType: 'ec2',
+        provider: 'aws',
+        region: 'ap-south-1',
+        estimatedMonthlyCostMinor: 10_000,
+        currency: 'USD',
+      });
+    expect(usdResource.status).toBe(400);
+
+    const usdBudget = await agent
+      .post('/api/v1/budgets')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId,
+        month: '2026-04',
+        name: 'USD Budget',
+        monthlyLimitMinor: 100_000,
+        currency: 'USD',
+      });
+    expect(usdBudget.status).toBe(400);
+
+    // Invalid incurredAt (missing timezone offset & rolled-over Feb 31) rejected with 400
+    const noOffsetDate = await agent
+      .post('/api/v1/expenses')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId,
+        provider: 'aws',
+        category: 'compute',
+        description: 'Missing TZ offset',
+        amountMinor: 10_000,
+        incurredAt: '2026-04-03T12:00:00',
+      });
+    expect(noOffsetDate.status).toBe(400);
+
+    const rolloverDate = await agent
+      .post('/api/v1/expenses')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        projectId,
+        provider: 'aws',
+        category: 'compute',
+        description: 'Invalid Feb 31',
+        amountMinor: 10_000,
+        incurredAt: '2026-02-31T00:00:00Z',
+      });
+    expect(rolloverDate.status).toBe(400);
+
+    // Newline-prefixed formula injection neutralized in CSV export (inserted raw to bypass Mongoose trim)
+    await ExpenseModel.collection.insertOne({
+      ownerId: new mongoose.Types.ObjectId(user.id),
+      projectId: new mongoose.Types.ObjectId(projectId),
+      resourceId: null,
+      provider: 'aws',
+      category: 'compute',
+      description: '\n=CMD()',
+      amountMinor: 15_000,
+      currency: 'INR',
+      incurredAt: new Date('2026-04-03T00:00:00.000Z'),
+      billingMonth: '2026-04',
+      source: 'manual',
+      importBatchId: null,
+      dedupHash: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const exportRes = await agent.get('/api/v1/expenses/export?month=2026-04');
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.text).toContain('"\'\n=CMD()"');
   });
 });

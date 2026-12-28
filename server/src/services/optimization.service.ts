@@ -31,26 +31,32 @@ export async function getOptimizationRecommendations(
   const ownerObjectId =
     typeof ownerId === 'string' ? new mongoose.Types.ObjectId(ownerId) : ownerId;
 
-  const [resources, activeProjects, projectSpendAgg] = await Promise.all([
+  const [resources, activeProjects] = await Promise.all([
     CloudResourceModel.find({ ownerId, status: { $ne: 'terminated' } }).lean(),
     ProjectModel.find({ ownerId, status: 'active' })
       .select('_id name status')
       .lean(),
-    ExpenseModel.aggregate<{ _id: Types.ObjectId; totalMinor: number }>([
-      {
-        $match: {
-          ownerId: ownerObjectId,
-          billingMonth: month,
-        },
-      },
-      {
-        $group: {
-          _id: '$projectId',
-          totalMinor: { $sum: '$amountMinor' },
-        },
-      },
-    ]),
   ]);
+
+  const activeProjectObjectIds = activeProjects.map((p) => p._id);
+  const projectSpendAgg =
+    activeProjectObjectIds.length > 0
+      ? await ExpenseModel.aggregate<{ _id: Types.ObjectId; totalMinor: number }>([
+          {
+            $match: {
+              ownerId: ownerObjectId,
+              billingMonth: month,
+              projectId: { $in: activeProjectObjectIds },
+            },
+          },
+          {
+            $group: {
+              _id: '$projectId',
+              totalMinor: { $sum: '$amountMinor' },
+            },
+          },
+        ])
+      : [];
 
   const projectsById: Record<string, OptimizationProjectInput> = {};
   for (const project of activeProjects) {
